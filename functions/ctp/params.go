@@ -48,7 +48,7 @@ type parameters struct {
 	uxpVersion string
 	backup     backupParameters
 	license    *secretRef // nil: no license is asked for
-	vpa        feature
+	vpa        autoscalingParameters
 	knative    feature
 	k8gb       k8gbParameters
 	argoCD     argoCDParameters
@@ -57,6 +57,13 @@ type parameters struct {
 // feature is an add-on. The status reports one that is mentioned, also when it
 // is off.
 type feature struct{ mentioned, enabled bool }
+
+// autoscalingParameters are the autoscaling of UXP's providers. The bounds are
+// quantities by resource name, "cpu" and "memory", without those that aren't set.
+type autoscalingParameters struct {
+	feature
+	minAllowed, maxAllowed map[string]any
+}
 
 type backupParameters struct {
 	enabled      bool
@@ -151,7 +158,11 @@ func parseParameters(in *azurev1alpha1.ControlPlaneSpecParameters) *parameters {
 		}
 	}
 	if v := in.ProviderVerticalPodAutoscaling; isSet(v) {
-		p.vpa = feature{mentioned: true, enabled: isYes(v.Enabled)}
+		p.vpa = autoscalingParameters{
+			feature:    feature{mentioned: true, enabled: isYes(v.Enabled)},
+			minAllowed: quantities(v.MinCPU, v.MinMemory),
+			maxAllowed: quantities(v.MaxCPU, v.MaxMemory),
+		}
 	}
 	if k := in.Knative; isSet(k) {
 		p.knative = feature{mentioned: true, enabled: isYes(k.Enabled)}
@@ -183,6 +194,18 @@ func yesOrNo(b bool) string {
 		return "yes"
 	}
 	return "no"
+}
+
+// quantities are the ones that are set, by resource name.
+func quantities(cpu, memory *string) map[string]any {
+	out := map[string]any{}
+	if q := ptr.Deref(cpu, ""); q != "" {
+		out["cpu"] = q
+	}
+	if q := ptr.Deref(memory, ""); q != "" {
+		out["memory"] = q
+	}
+	return out
 }
 
 var blobLocation = regexp.MustCompile(`^([a-z0-9]+)/([a-z0-9-]+)$`)

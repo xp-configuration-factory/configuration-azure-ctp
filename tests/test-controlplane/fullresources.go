@@ -31,7 +31,6 @@ var fullParameters = obj{
 		},
 	},
 	"license": obj{"secretRef": obj{"name": "uxp-license-my-ctp", "namespace": "licenses"}},
-	// The bounds reach nothing.
 	"providerVerticalPodAutoscaling": obj{
 		"enabled":   "yes",
 		"minCpu":    "150m",
@@ -40,7 +39,7 @@ var fullParameters = obj{
 		"maxMemory": "3500Mi",
 	},
 	"knative": obj{"enabled": "yes"},
-	// Nor does the strategy.
+	// The strategy reaches nothing.
 	"k8gb": obj{
 		"enabled":       "yes",
 		"dnsZone":       "gslb.apps.example.org",
@@ -398,7 +397,13 @@ func addLicensedFeatures(c *catalog) {
 		"apiVersion": "pkg.upbound.io/v1beta1",
 		"kind":       "UpboundRuntimeConfig",
 		"metadata":   obj{"name": "default"},
-		"spec":       obj{"capabilities": list{"ProviderVPA", "FunctionKnativeRuntime"}},
+		"spec": obj{
+			"capabilities": list{"ProviderVPA", "FunctionKnativeRuntime"},
+			"verticalPodAutoscalerTemplate": autoscalerTemplate(obj{
+				"minAllowed": obj{"cpu": "150m", "memory": "120Mi"},
+				"maxAllowed": obj{"cpu": "3", "memory": "3500Mi"},
+			}),
+		},
 	})
 }
 
