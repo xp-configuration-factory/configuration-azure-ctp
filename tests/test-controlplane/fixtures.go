@@ -154,6 +154,21 @@ func inTheCluster(status obj) obj {
 	return obj{"atProvider": obj{"manifest": obj{"status": status}}}
 }
 
+// keyOf is the composition resource name of an observed resource.
+func keyOf(r obj) string { return r["metadata"].(obj)["annotations"].(obj)[resourceName].(string) }
+
+// roleOn is what the provider reports for a role that this principal has on this scope.
+func roleOn(principal, scope string) obj {
+	return obj{"atProvider": obj{"principalId": principal, "scope": scope}}
+}
+
+// configFor is what the provider reports for a BackupConfig of this container.
+func configFor(account, container string) obj {
+	return obj{"atProvider": obj{"manifest": obj{"spec": obj{"objectStorage": obj{
+		"bucket": container, "config": obj{"storage_account": account},
+	}}}}}
+}
+
 func conditions(c ...any) obj { return obj{"conditions": list(c)} }
 
 var (

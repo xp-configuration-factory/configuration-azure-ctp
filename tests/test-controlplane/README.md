@@ -8,5 +8,5 @@ cases as CompositionTests in an `items` array. Run them with `up test run tests/
   `license.go` have one case per add-on alone, per branch and per rule about sharing a license. What a case pins is in
   the comment above it.
 - `full.go` has the XR with every add-on on, in each `managementMode` and with each gate closed. `fullresources.go` has
-  each of the 55 resources it composes in full, so a new or changed resource is changed there.
+  each of the 57 resources it composes in full, so a new or changed resource is changed there.
 - `exact.go` has the helpers for expectations that also fail on a surplus key or resource.

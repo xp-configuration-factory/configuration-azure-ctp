@@ -69,24 +69,25 @@ func TestBackupServiceAccountNamesTheIdentity(t *testing.T) {
 	}
 }
 
-// The account has another key in a Restore than in a BackupConfig. An additional
-// user_assigned_id would turn workload identity off.
+// The key is storage_account. An additional user_assigned_id would turn workload
+// identity off.
 func TestBackupStorage(t *testing.T) {
 	rsp := run(t, everything(), options{observed: settled()})
-	storage := func(container string, config obj) obj {
-		return obj{"provider": "Azure", "bucket": container, "credentials": obj{"source": "InjectedIdentity"}, "config": config}
+	config := func(name, account, container string) obj {
+		return obj{
+			"apiVersion": "admin.uxp.upbound.io/v1beta1", "kind": "BackupConfig", "metadata": obj{"name": name},
+			"spec": obj{"objectStorage": obj{
+				"provider": "Azure", "bucket": container, "credentials": obj{"source": "InjectedIdentity"}, "config": obj{"storage_account": account},
+			}},
+		}
 	}
-	manifest := []string{"spec", "forProvider", "manifest", "spec"}
-	want := []any{
-		storage("uxp", obj{"storage_account": "myctpbackups"}),
-		storage("uxp-old", obj{"endpoint": "oldbackups.blob.core.windows.net"}),
-	}
+	want := []any{config("my-ctp-backup", "myctpbackups", "uxp"), config("my-ctp-backup-source", "oldbackups", "uxp-old")}
 	got := []any{
-		at(rsp, keyBackupConfig, append(manifest, "objectStorage")...),
-		at(rsp, keyBackupRestore, append(manifest, "backupLocation")...),
+		at(rsp, keyBackupConfig, "spec", "forProvider", "manifest"),
+		at(rsp, keyBackupSourceConfig, "spec", "forProvider", "manifest"),
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
-		t.Errorf("storage of the BackupConfig and of the Restore (-want +got):\n%s", diff)
+		t.Errorf("BackupConfigs (-want +got):\n%s", diff)
 	}
 }
 

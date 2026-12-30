@@ -139,5 +139,12 @@ func conditions(in *input) *[]azurev1alpha1.ControlPlaneStatusControlplaneCondit
 		add("LicenseConflict", "True", "DuplicateSecret", fmt.Sprintf(
 			"License secret is already claimed by ControlPlane '%s'. Each ControlPlane must use a unique license secret.", in.licenseHolder))
 	}
+	if in.restoreSourceUnknown() {
+		account := in.backup.restoreFrom.account
+		add("RestoreSourceUnknown", "True", "MissingField", fmt.Sprintf(
+			"The backup to restore is in the storage account %s, which isn't this control plane's own, so UXP needs access to it. "+
+				"Set backup.installFrom.storageAccountId to its resource ID, which 'az storage account show --name %s --query id' prints. "+
+				"Until then nothing is restored.", account, account))
+	}
 	return &out
 }

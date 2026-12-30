@@ -21,14 +21,19 @@ type obj = map[string]any
 const (
 	secretName    = "uxp-license"
 	resourceGroup = "/subscriptions/s/resourceGroups/my-ctp-rg"
+	ownAccount    = resourceGroup + "/providers/Microsoft.Storage/storageAccounts/myctpbackups"
+	sourceAccount = "/subscriptions/other/resourceGroups/old-ctp-rg/providers/Microsoft.Storage/storageAccounts/oldbackups"
 )
 
 // everything are parameters with every add-on on.
 func everything() obj {
 	return obj{
 		"id": "my-ctp", "location": "westeurope", "providerConfigName": "azure",
-		"nodes":                          obj{"count": 3, "vmSize": "Standard_D8s_v5"},
-		"backup":                         obj{"enabled": "yes", "location": "myctpbackups/uxp", "schedule": "@daily", "installFrom": obj{"location": "oldbackups/uxp-old", "name": "b1"}},
+		"nodes": obj{"count": 3, "vmSize": "Standard_D8s_v5"},
+		"backup": obj{
+			"enabled": "yes", "location": "myctpbackups/uxp", "schedule": "@daily",
+			"installFrom": obj{"location": "oldbackups/uxp-old", "storageAccountId": sourceAccount, "name": "b1"},
+		},
 		"license":                        obj{"secretRef": obj{"name": secretName, "namespace": "licenses"}},
 		"providerVerticalPodAutoscaling": obj{"enabled": "yes"},
 		"knative":                        obj{"enabled": "yes"},
@@ -84,7 +89,17 @@ func reports(key resource.Name) obj {
 	case keyBackupIdentity:
 		return obj{"atProvider": obj{"clientId": "backup-client", "principalId": "backup-principal"}}
 	case keyBackupStorageAccount:
-		return obj{"atProvider": obj{"id": resourceGroup + "/providers/Microsoft.Storage/storageAccounts/myctpbackups"}}
+		return obj{"atProvider": obj{"id": ownAccount}}
+	case keyBackupRole:
+		return roleOn(ownAccount)
+	case keyBackupSourceRole:
+		return roleOn(sourceAccount)
+	case keyBackupConfig:
+		return configFor("myctpbackups", "uxp")
+	case keyBackupSourceConfig:
+		return configFor("oldbackups", "uxp-old")
+	case keyBackupRestore:
+		return manifest(obj{"kind": "Restore", "status": obj{"phase": "Completed"}})
 	case keyKnativeServing:
 		return manifest(obj{"status": obj{"conditions": []any{condition("Ready", "True")}}})
 	case keyK8gbIP:
@@ -99,6 +114,18 @@ func reports(key resource.Name) obj {
 		return obj{"atProvider": obj{"state": "deployed"}}
 	}
 	return obj{}
+}
+
+// roleOn is what the provider reports for a role of the backup's identity.
+func roleOn(scope string) obj {
+	return obj{"atProvider": obj{"principalId": "backup-principal", "scope": scope}}
+}
+
+// configFor is what the provider reports for a BackupConfig of this container.
+func configFor(account, container string) obj {
+	return obj{"atProvider": obj{"manifest": obj{"spec": obj{"objectStorage": obj{
+		"bucket": container, "config": obj{"storage_account": account},
+	}}}}}
 }
 
 type observations map[resource.Name]obj
@@ -257,8 +284,8 @@ func TestIdentity(t *testing.T) {
 	if len(want) != 0 {
 		t.Errorf("not composed: %v", slices.Sorted(maps.Keys(want)))
 	}
-	if total := len(rsp.GetDesired().GetResources()); total != 55 || usages != 19 {
-		t.Errorf("want 55 resources with 19 Usages, got %d with %d", total, usages)
+	if total := len(rsp.GetDesired().GetResources()); total != 57 || usages != 19 {
+		t.Errorf("want 57 resources with 19 Usages, got %d with %d", total, usages)
 	}
 	if got := messages(rsp, fnv1.Severity_SEVERITY_NORMAL); len(got) != 0 {
 		t.Errorf("nothing waits, but there are messages: %q", got)
@@ -297,13 +324,14 @@ func TestExternalNames(t *testing.T) {
 func TestGateMessages(t *testing.T) {
 	const (
 		license    = "vpa-release: composed once uxp-license is ready"
+		restore    = "backup-restore: composed once " + restoreWaitsFor
 		access     = "backup-identity, backup-federation, backup-role, backup-sa and controller-restart"
 		backupRole = "backup-role: composed once backup-identity reports its principal id and backup-storage-account its id"
 		k8gbRole   = "k8gb-ip-role: composed once aks reports the principal id of its identity and k8gb-ip its id"
 	)
 	backup := with(everything()["backup"].(obj), obj{"installFrom": nil})
 	noAccess := settled().but(keyBackupIdentity, nil).but(keyBackupFederation, nil).but(keyBackupRole, nil).
-		but(keyBackupServiceAccount, nil).but(keyControllerRestart, nil).but(keyBackupRestore, nil)
+		but(keyBackupServiceAccount, nil).but(keyControllerRestart, nil)
 	cases := map[string]struct {
 		parameters obj
 		o          options
@@ -318,7 +346,8 @@ func TestGateMessages(t *testing.T) {
 				"argocd-gateway and argocd-httproute: composed once envoy-gateway-release is deployed",
 				"argocd-issuer and argocd-cert: composed once certmanager-release is deployed",
 				"argocd-app: composed once argocd-release is deployed",
-				"backup-identity, backup-federation, backup-role, backup-sa, controller-restart and backup-restore: composed once uxp-release is deployed and aks reports its OIDC issuer",
+				"backup-identity, backup-federation, backup-role, backup-source-role, backup-sa and controller-restart: composed once uxp-release is deployed and aks reports its OIDC issuer",
+				restore,
 				license,
 				"knative-operator-release, knative-serving-ns and knative-serving-cr: composed once uxp-license is ready",
 				"upbound-runtime-config: composed once vpa-release is deployed or knative-serving-cr serves",
@@ -369,7 +398,8 @@ func TestGateMessages(t *testing.T) {
 
 // managementMode decides the policies of every managed resource but the few that
 // have their own. Only Full, which is also what an unknown mode counts as, deletes
-// the storage account and its container. No mode deletes what UXP's chart installed.
+// the storage account and its container. No mode deletes what UXP's chart installed,
+// or does more than watch a Restore that is there.
 func TestManagementPolicies(t *testing.T) {
 	policies := func(p ...any) []any { return p }
 	observe, updated := policies("Observe"), policies("Observe", "Create", "Update", "LateInitialize")
@@ -396,7 +426,7 @@ func TestManagementPolicies(t *testing.T) {
 					path = []string{"spec", "parameters", "managementPolicies"}
 				case keyBackupStorageAccount, keyBackupContainer:
 					want = tc.storage
-				case keyK8gbCoreDNS:
+				case keyK8gbCoreDNS, keyBackupRestore:
 					want = observe
 				case keyKnativeOperatorRelease:
 					want = tc.operator

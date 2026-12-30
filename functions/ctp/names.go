@@ -44,7 +44,10 @@ const (
 	keyBackupRole           resource.Name = "backup-role"
 	keyBackupServiceAccount resource.Name = "backup-sa"
 	keyControllerRestart    resource.Name = "controller-restart"
-	keyBackupRestore        resource.Name = "backup-restore"
+
+	keyBackupSourceRole   resource.Name = "backup-source-role"
+	keyBackupSourceConfig resource.Name = "backup-source-config"
+	keyBackupRestore      resource.Name = "backup-restore"
 
 	keyLicenseSecret resource.Name = "uxp-license-secret"
 	keyLicense       resource.Name = "uxp-license"
@@ -109,7 +112,10 @@ var identities = map[resource.Name]struct{ apiVersion, kind, suffix string }{
 	keyBackupRole:           {authorizationAPI, "RoleAssignment", "-backup-role"},
 	keyBackupServiceAccount: {kubernetesAPI, "Object", "-backup-sa"},
 	keyControllerRestart:    {kubernetesAPI, "Object", "-controller-restart"},
-	keyBackupRestore:        {kubernetesAPI, "Object", "-backup-restore"},
+
+	keyBackupSourceRole:   {authorizationAPI, "RoleAssignment", "-backup-source-role"},
+	keyBackupSourceConfig: {kubernetesAPI, "Object", "-backup-source-config"},
+	keyBackupRestore:      {kubernetesAPI, "Object", "-backup-restore"},
 
 	keyLicenseSecret: {kubernetesAPI, "Object", "-uxp-license-secret"},
 	keyLicense:       {kubernetesAPI, "Object", "-uxp-license"},

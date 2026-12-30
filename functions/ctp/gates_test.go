@@ -37,6 +37,13 @@ func (o observations) silent() observations {
 	return out
 }
 
+// withoutPrincipal has nothing left that knows the principal of the backup's identity.
+func withoutPrincipal(o observations) observations {
+	o = o.but(keyBackupIdentity, obj{}).but(keyBackupRole, reports(keyBackupRole))
+	delete(o[keyBackupRole], "spec")
+	return o
+}
+
 func specs(rsp *fnv1.RunFunctionResponse) map[resource.Name]any {
 	out := map[resource.Name]any{}
 	for name := range rsp.GetDesired().GetResources() {
@@ -132,9 +139,13 @@ func TestSwitchedOffIsRemoved(t *testing.T) {
 		"ArgoCDAndK8gb": {obj{"argocd": off, "k8gb": nil}, slices.Concat(argoCD, k8gb, envoyGateway), both},
 		"Backup": {obj{"backup": off}, []resource.Name{
 			keyBackupStorageAccount, keyBackupContainer, keyBackupConfig, keyBackupRBAC, keyBackupRBACBinding, keyBackupSchedule,
-			keyBackupIdentity, keyBackupFederation, keyBackupRole, keyBackupServiceAccount, keyControllerRestart, keyBackupRestore,
+			keyBackupIdentity, keyBackupFederation, keyBackupRole, keyBackupServiceAccount, keyControllerRestart,
+			keyBackupSourceRole, keyBackupSourceConfig, keyBackupRestore,
 		}, both},
-		"Restore":    {obj{"backup": with(backup, obj{"installFrom": nil})}, []resource.Name{keyBackupRestore}, both},
+		"Restore": {
+			obj{"backup": with(backup, obj{"installFrom": nil})},
+			[]resource.Name{keyBackupSourceRole, keyBackupSourceConfig, keyBackupRestore}, both,
+		},
 		"License":    {obj{"license": nil}, []resource.Name{keyLicenseSecret, keyLicense}, both},
 		"Autoscaler": {obj{"providerVerticalPodAutoscaling": off}, autoscaler, both[1:]},
 		"Knative":    {obj{"knative": off}, knative, both[:1]},
@@ -230,16 +241,20 @@ func TestGateHoldsBackWhatIsMissing(t *testing.T) {
 		waitsFor string
 	}{
 		"BackupIdentity":       {there.but(keyUXPRelease, failed), keyBackupIdentity, "uxp-release is deployed"},
-		"BackupRestore":        {there.but(keyUXPRelease, failed), keyBackupRestore, "uxp-release is deployed"},
+		"BackupRestore":        {there.but(keyUXPRelease, failed), keyBackupRestore, restoreWaitsFor},
 		"BackupFederation":     {there.but(keyCluster, obj{}), keyBackupFederation, "aks reports its OIDC issuer"},
 		"BackupRoleUXPFailed":  {there.but(keyUXPRelease, failed), keyBackupRole, "uxp-release is deployed"},
 		"BackupRoleNoIdentity": {there.but(keyBackupIdentity, obj{}), keyBackupRole, backupRole},
 		"BackupRoleNoAccount":  {there.but(keyBackupStorageAccount, obj{}), keyBackupRole, backupRole},
-		"GatewayClass":         {there.but(keyEnvoyGatewayRelease, failed), keyGatewayClass, "envoy-gateway-release is deployed"},
-		"ArgoCDRoute":          {there.but(keyEnvoyGatewayRelease, failed), keyArgoCDRoute, "envoy-gateway-release is deployed"},
-		"ArgoCDCertificate":    {there.but(keyCertManagerRelease, failed), keyArgoCDCertificate, "certmanager-release is deployed"},
-		"ArgoCDApplication":    {there.but(keyArgoCDRelease, failed), keyArgoCDApplication, "argocd-release is deployed"},
-		"Autoscaler":           {there.but(keyLicense, obj{}), keyVPARelease, "uxp-license is ready"},
+		"SourceRoleUXPFailed":  {there.but(keyUXPRelease, failed), keyBackupSourceRole, "uxp-release is deployed"},
+		"SourceRoleNoIdentity": {
+			withoutPrincipal(there), keyBackupSourceRole, "backup-identity reports its principal id",
+		},
+		"GatewayClass":      {there.but(keyEnvoyGatewayRelease, failed), keyGatewayClass, "envoy-gateway-release is deployed"},
+		"ArgoCDRoute":       {there.but(keyEnvoyGatewayRelease, failed), keyArgoCDRoute, "envoy-gateway-release is deployed"},
+		"ArgoCDCertificate": {there.but(keyCertManagerRelease, failed), keyArgoCDCertificate, "certmanager-release is deployed"},
+		"ArgoCDApplication": {there.but(keyArgoCDRelease, failed), keyArgoCDApplication, "argocd-release is deployed"},
+		"Autoscaler":        {there.but(keyLicense, obj{}), keyVPARelease, "uxp-license is ready"},
 		"KnativeServing": {
 			there.but(keyCertManagerRelease, failed), keyKnativeServing, "certmanager-release and knative-operator-release are deployed",
 		},
@@ -273,6 +288,7 @@ func TestUnknownValuesAreLeftOut(t *testing.T) {
 	}{
 		"Issuer":              {keyBackupFederation, []string{"issuer"}},
 		"BackupPrincipal":     {keyBackupRole, []string{"principalId"}},
+		"SourcePrincipal":     {keyBackupSourceRole, []string{"principalId"}},
 		"BackupScope":         {keyBackupRole, []string{"scope"}},
 		"K8gbPrincipal":       {keyK8gbIPRole, []string{"principalId"}},
 		"K8gbScope":           {keyK8gbIPRole, []string{"scope"}},

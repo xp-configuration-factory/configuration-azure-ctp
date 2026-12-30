@@ -47,6 +47,15 @@ type input struct {
 	// backupGrant lets that identity use the storage account. It is complete once
 	// both have reported their ids.
 	backupGrant roleGrant
+	// sourceGrant lets that identity read the storage account to restore from, when
+	// that isn't the control plane's own. Its scope is empty while nothing says where
+	// that account is.
+	sourceGrant roleGrant
+
+	// restorable is true once UXP's controller can read the backup to restore.
+	restorable bool
+	// restored is true once there is a Restore, whatever became of it.
+	restored bool
 
 	// Knative Serving can be installed once cert-manager and the operator, which
 	// bring its CRDs, are deployed.
@@ -135,6 +144,7 @@ func newInput(req *fnv1.RunFunctionRequest) (*input, error) {
 	}
 	in.readLicense(&oxr.Resource.Unstructured, controlPlanes)
 	in.readK8gb(&oxr.Resource.Unstructured, controlPlanes)
+	in.readRestore()
 	return in, nil
 }
 
@@ -172,6 +182,28 @@ func (in *input) observedStrings(name resource.Name, path string) []string {
 	return list
 }
 
+// observedObject is nil when the resource or the field isn't there.
+func (in *input) observedObject(name resource.Name, path string) map[string]any {
+	if !in.exists(name) {
+		return nil
+	}
+	v, _ := fieldpath.Pave(in.observed[name].Resource.Object).GetValue(path)
+	m, _ := v.(map[string]any)
+	return m
+}
+
+// readyAsSpecified reports whether the resource is ready with the spec that it has.
+// The condition can still be that of the spec before. Only a provider that sets the
+// condition's observedGeneration tells, as provider-helm does.
+func (in *input) readyAsSpecified(name resource.Name) bool {
+	if !in.ready[name] {
+		return false
+	}
+	object := in.observed[name].Resource.Object
+	generation, err := fieldpath.Pave(object).GetValue("metadata.generation")
+	return err == nil && trueCondition(object, "status.conditions", "Ready")["observedGeneration"] == generation
+}
+
 // stringAt is empty when the field isn't there.
 func stringAt(object map[string]any, path string) string {
 	s, _ := fieldpath.Pave(object).GetString(path)
@@ -179,12 +211,17 @@ func stringAt(object map[string]any, path string) string {
 }
 
 func hasTrueCondition(object map[string]any, path, conditionType string) bool {
+	return trueCondition(object, path, conditionType) != nil
+}
+
+// trueCondition is nil when there is no such condition, or it isn't true.
+func trueCondition(object map[string]any, path, conditionType string) map[string]any {
 	v, _ := fieldpath.Pave(object).GetValue(path)
 	conditions, _ := v.([]any)
 	for _, c := range conditions {
 		if m, _ := c.(map[string]any); m["type"] == conditionType && m["status"] == "True" {
-			return true
+			return m
 		}
 	}
-	return false
+	return nil
 }

@@ -71,6 +71,14 @@ func controllerClientID(in *input) string {
 	return in.backupClientID
 }
 
+// controllerHasIdentity reports whether UXP's controller runs with the identity of
+// the backups. The upgrade that gives it the client id takes minutes, in which the
+// release has the id in its spec and is still ready from before.
+func controllerHasIdentity(in *input) bool {
+	id := in.releasedClientID()
+	return id != "" && id == in.backupClientID && in.readyAsSpecified(keyUXPRelease)
+}
+
 // releasedClientID is the client id that uxp-release has, empty while it has none.
 func (in *input) releasedClientID() string {
 	return in.observedString(keyUXPRelease, "spec.forProvider.values.upbound.manager.customAnnotations["+workloadIdentityClientID+"]")

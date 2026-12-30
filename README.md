@@ -126,6 +126,7 @@ the default `Contributor` role:
 | --- | --- | --- |
 | Create ResourceGroup, VNet, Subnet, AKS, StorageAccount, Container, UserAssignedIdentity, FederatedIdentityCredential | most things | `Contributor` |
 | Create **RoleAssignment** (needed by `backup.enabled: yes` to grant the backup identity blob-data access) | `Microsoft.Authorization/roleAssignments` | `Contributor` does **NOT** include this. Need `User Access Administrator` or `Owner`. |
+| Give the new control plane read access to the storage account in `backup.installFrom` | `Microsoft.Authorization/roleAssignments` | `User Access Administrator`, `Role Based Access Control Administrator` or `Owner` on that storage account, also when it is in another subscription |
 | Register Azure AD applications, if you also create the federated app yourself | Azure AD | Microsoft Graph permissions (separate from subscription RBAC) |
 
 **Symptom if RBAC is insufficient:** the `RoleAssignment` MR sits at
@@ -161,8 +162,9 @@ az role assignment create \
   --scope /subscriptions/$SUB_ID
 ```
 
-Azure RBAC propagation takes 10–30 seconds. After it lands, Crossplane's
-next reconcile of the `RoleAssignment` MR will succeed — no manual XR
+A new role can take
+[up to 10 minutes](https://learn.microsoft.com/en-us/azure/role-based-access-control/troubleshooting)
+to work. After that, Crossplane's next reconcile of the `RoleAssignment` MR will succeed — no manual XR
 action required.
 
 **You can skip this entirely** if `spec.parameters.backup.enabled` is left
@@ -314,6 +316,63 @@ az identity federated-credential create \
   --subject 'system:serviceaccount:upbound-system:<provider-sa>' \
   --audiences api://AzureADTokenExchange
 ```
+
+## Restoring a backup
+
+> **Before upgrading:** earlier versions of this package composed a `Restore` that UXP refuses, so
+> `backup.installFrom` did nothing. Now it restores. If a `ControlPlane` that is in use has
+> `installFrom` set, **remove it before the upgrade**: otherwise the old backup overwrites what is in
+> that control plane. With a backup in its own storage account that happens on the upgrade, with one
+> in another account as soon as `storageAccountId` is set.
+
+To change the VM size, or after losing a control plane, provision a new `ControlPlane` that starts
+from a backup of the old one:
+
+```yaml
+backup:
+  enabled: "yes"
+  location: newcontrolplane/uxp-backups
+  installFrom:
+    location: oldcontrolplane/uxp-backups
+    storageAccountId: /subscriptions/<subscription-id>/resourceGroups/<old-id>-rg/providers/Microsoft.Storage/storageAccounts/oldcontrolplane
+    name: my-backup--20260504-040000
+```
+
+- **`name`** is the run to restore: the name of its folder in the container, which UXP also reports
+  in the old control plane
+  (`kubectl get backups.admin.uxp.upbound.io <backup> -o jsonpath='{.status.backupDirectory}'`).
+  Without the time UXP takes the latest run of that name, which after an earlier restore
+  [can be an incomplete one](https://help.upbound.io/articles/3070632783-how-do-i-back-up-and-restore-a-crossplane-v2-control-plane-with-velero).
+- **`storageAccountId`** is the resource ID of the storage account in `location`:
+  `az storage account show --name oldcontrolplane --query id --output tsv`. Azure grants access by
+  this ID, and the name alone doesn't say which resource group and subscription the account is in.
+  Leave it out only when the backup is in the storage account of the control plane's own
+  `backup.location`. Where it is missing, nothing is restored, and `status.controlplane.conditions`
+  has `RestoreSourceUnknown`. The `ControlPlane` can become Ready all the same.
+- **Access to the old backup.** The new control plane's identity gets `Storage Blob Data Reader` on
+  that storage account: it lists and reads the backups, and can't change or delete them. For that,
+  the principal of the `ProviderConfig` has to be allowed to assign roles on the account (see
+  "Required Azure permissions"). Mind this when it is in another subscription.
+- **The old control plane**, if it still runs, has to stop reconciling first. Otherwise both manage
+  the same cloud resources. But don't delete it before the restore has completed: with
+  `managementMode: Full`, the default, its storage account is deleted with it, and the backup too.
+- **UXP** has to be the same version in both control planes, with a license for
+  [backup and restore](https://docs.upbound.io/manuals/uxp/howtos/backup-and-restore/).
+- **It happens once.** The `Restore` is created when UXP runs with its identity, has the access and a
+  requested license, and is never changed or replaced afterwards. A restore overwrites what is in the
+  control plane, so don't add `installFrom` to one that is in use.
+- **The result** is in the new cluster: `kubectl get restores.admin.uxp.upbound.io`. The
+  `ControlPlane` is Ready when the `Restore` exists, not when it has completed.
+- **If it fails at first**, that can be Azure: a new role assignment can take
+  [up to 10 minutes](https://learn.microsoft.com/en-us/azure/role-based-access-control/troubleshooting)
+  to work, and the `Restore` can be there before that. UXP counts its retries in `status.retries`. If
+  the phase stays `Failed`, delete the `Restore` in the new cluster and create it again yourself, with
+  the same name and `spec`, while `installFrom` is still set. The `ControlPlane` doesn't create a
+  second one.
+- **Once it has completed**, remove `installFrom`. The `Restore` stays as it is, and the access to the
+  old storage account is taken away. With `managementMode: Provision` nothing is deleted in Azure, so
+  remove that role assignment yourself. A management cluster that adopts the control plane anew and
+  still finds `installFrom` restores again if the `Restore` is no longer in the cluster.
 
 ## Add-ons
 

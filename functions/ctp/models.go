@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"strings"
 
 	"k8s.io/utils/ptr"
 
@@ -66,8 +67,13 @@ func object(in *input, manifest map[string]any) *kubernetesv1alpha1.Object {
 // patched is an object that a Helm release installed, of which the manifest has
 // only what is added. Its Object never deletes it.
 func patched(in *input, manifest map[string]any) *kubernetesv1alpha1.Object {
+	return objectWithPolicies(in, in.policiesWithoutDelete(), manifest)
+}
+
+// objectWithPolicies is an object whose Object has management policies of its own.
+func objectWithPolicies(in *input, policies []string, manifest map[string]any) *kubernetesv1alpha1.Object {
 	o := object(in, manifest)
-	o.Spec.ManagementPolicies = policyItems[kubernetesv1alpha1.ObjectSpecManagementPoliciesItem](in.policiesWithoutDelete())
+	o.Spec.ManagementPolicies = policyItems[kubernetesv1alpha1.ObjectSpecManagementPoliciesItem](policies)
 	return o
 }
 
@@ -108,6 +114,20 @@ func (in *input) lastingGrant(key resource.Name, reported roleGrant) roleGrant {
 		principalID: cmp.Or(reported.principalID, in.observedString(key, "spec.forProvider.principalId")),
 		scope:       cmp.Or(reported.scope, in.observedString(key, "spec.forProvider.scope")),
 	}
+}
+
+// assigned is what the provider reports for the RoleAssignment key. The spec can name
+// something else already: Azure can't change a role assignment.
+func (in *input) assigned(key resource.Name) roleGrant {
+	return roleGrant{
+		principalID: in.observedString(key, "status.atProvider.principalId"),
+		scope:       in.observedString(key, "status.atProvider.scope"),
+	}
+}
+
+// same compares without regard to case, as Azure does.
+func (g roleGrant) same(other roleGrant) bool {
+	return strings.EqualFold(g.principalID, other.principalID) && strings.EqualFold(g.scope, other.scope)
 }
 
 func roleAssignment(in *input, role string, grant roleGrant) *authorizationv1beta1.RoleAssignment {

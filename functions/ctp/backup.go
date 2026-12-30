@@ -5,6 +5,7 @@ import (
 
 	"github.com/crossplane/function-sdk-go/resource"
 
+	kubernetesv1alpha1 "dev.upbound.io/models/io/crossplane/m/kubernetes/v1alpha1"
 	storagev1beta1 "dev.upbound.io/models/io/upbound/m/azure/storage/v1beta1"
 )
 
@@ -22,24 +23,9 @@ func (backup) Build(in *input) (built, error) {
 	models := map[resource.Name]any{
 		keyBackupStorageAccount: backupStorageAccount(in),
 		keyBackupContainer:      backupContainer(in),
-		keyBackupConfig: object(in, map[string]any{
-			"apiVersion": backupAPI,
-			"kind":       "BackupConfig",
-			"metadata":   map[string]any{"name": backupConfigName(in)},
-			"spec": map[string]any{
-				// The key is storage_account, that of thanos-io/objstore, which gets this
-				// as it is. UXP's own error message says storage_account_name.
-				//
-				// user_assigned_id has to stay unset. With it objstore asks the metadata
-				// service of the virtual machine for a token, which is for an identity
-				// that is attached to the machine. Without it objstore takes the token
-				// that AKS workload identity gives to the pod (backupaccess.go).
-				"objectStorage": backupStorage(in.backup.location.container,
-					map[string]any{"storage_account": in.backup.location.account}),
-			},
-		}),
-		keyBackupRBAC:        object(in, storeConfigsRole()),
-		keyBackupRBACBinding: object(in, storeConfigsRoleBinding()),
+		keyBackupConfig:         backupConfig(in, backupConfigName(in), in.backup.location),
+		keyBackupRBAC:           object(in, storeConfigsRole()),
+		keyBackupRBACBinding:    object(in, storeConfigsRoleBinding()),
 	}
 	if in.backup.schedule != "" {
 		models[keyBackupSchedule] = object(in, map[string]any{
@@ -119,14 +105,38 @@ func backupContainer(in *input) *storagev1beta1.Container {
 	}
 }
 
-// backupStorage is a container the way UXP names it. InjectedIdentity is the
-// managed identity of UXP's controller.
-func backupStorage(container string, config map[string]any) map[string]any {
-	return map[string]any{
-		"provider":    "Azure",
-		"bucket":      container,
-		"credentials": map[string]any{"source": "InjectedIdentity"},
-		"config":      config,
+// backupConfig tells UXP where a container is. InjectedIdentity is the managed
+// identity of UXP's controller.
+//
+// The key is storage_account, that of thanos-io/objstore, which gets the config as
+// it is. UXP's own error message says storage_account_name.
+//
+// user_assigned_id has to stay unset. With it objstore asks the metadata service of
+// the virtual machine for a token, which is for an identity that is attached to the
+// machine. Without it objstore takes the token that AKS workload identity gives to
+// the pod (backupaccess.go).
+func backupConfig(in *input, name string, at blobContainer) *kubernetesv1alpha1.Object {
+	return object(in, map[string]any{
+		"apiVersion": backupAPI,
+		"kind":       "BackupConfig",
+		"metadata":   map[string]any{"name": name},
+		"spec": map[string]any{
+			"objectStorage": map[string]any{
+				"provider":    "Azure",
+				"bucket":      at.container,
+				"credentials": map[string]any{"source": "InjectedIdentity"},
+				"config":      map[string]any{"storage_account": at.account},
+			},
+		},
+	})
+}
+
+// configured is the container of the BackupConfig key as it is in the cluster.
+func (in *input) configured(key resource.Name) blobContainer {
+	const storage = "status.atProvider.manifest.spec.objectStorage"
+	return blobContainer{
+		account:   in.observedString(key, storage+".config.storage_account"),
+		container: in.observedString(key, storage+".bucket"),
 	}
 }
 

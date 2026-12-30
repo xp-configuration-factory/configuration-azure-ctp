@@ -170,22 +170,46 @@ spec:
                           resource is created on the control plane's AKS cluster.
                       installFrom:
                         type: object
+                        x-kubernetes-validations:
+                        - rule: '!has(self.storageAccountId) || self.storageAccountId.endsWith("/" + self.location.split("/")[0])'
+                          message: installFrom.storageAccountId has to be the resource ID of the storage account in installFrom.location
                         description: >-
                           Restore UXP state from an existing backup during initial provisioning.
-                          Applied once at bootstrap — ignored on subsequent reconciles.
+                          Applied once — ignored on subsequent reconciles. The restore overwrites
+                          what is in the control plane, so don't add this to one that is in use.
                           Use this when changing node VM sizes: provision a new ControlPlane
                           with the desired vmSize and set installFrom to restore state from
-                          the existing control plane's backup.
+                          the existing control plane's backup. Needs backup.enabled, and a UXP
+                          license that includes backup and restore.
                         properties:
                           location:
                             type: string
                             description: >-
                               Azure Blob container reference containing the source backup, in
-                              the form "<storage-account-name>/<container-name>".
+                              the form "<storage-account-name>/<container-name>". Unless the
+                              storage account is that of backup.location, set storageAccountId too.
                             pattern: '^[a-z0-9]+/[a-z0-9-]+$'
+                          storageAccountId:
+                            type: string
+                            description: >-
+                              Azure resource ID of the storage account in location, in any resource
+                              group and subscription of the tenant, as "az storage account show
+                              --name <storage-account-name> --query id" prints it. Needed unless
+                              that is the storage account of backup.location: without it nothing is
+                              restored, and the condition RestoreSourceUnknown says so. The control
+                              plane gets read access to the storage account, for which the
+                              credentials of the ProviderConfig have to be allowed to assign roles
+                              on it.
+                            pattern: '^/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[^/]{1,90}/providers/Microsoft\.Storage/storageAccounts/[a-z0-9]{3,24}$'
+                            maxLength: 226
                           name:
                             type: string
-                            description: Name of the backup to restore from (e.g. "my-backup-002").
+                            description: >-
+                              Name of the backup to restore from, as in status.backupDirectory of the
+                              Backup: its name and the time it ran (e.g.
+                              "my-backup--20260504-040000"). Without the time UXP restores the
+                              latest one of that name, which can be an incomplete one after an
+                              earlier restore.
                         required:
                         - location
                         - name
@@ -481,7 +505,9 @@ spec:
                       others are listed only while they apply. NodePoolVmSizeImmutable:
                       nodes.vmSize differs from the VM size of the running node pool, which
                       can't be changed in place. LicenseConflict: another ControlPlane owns the
-                      license Secret.
+                      license Secret. RestoreSourceUnknown: backup.installFrom names another
+                      storage account than backup.location, but not its resource ID, so nothing
+                      is restored.
                     type: array
                     items:
                       type: object
@@ -489,14 +515,14 @@ spec:
                       properties:
                         type:
                           description: >-
-                            What the condition is about: Ready, NodePoolVmSizeImmutable or
-                            LicenseConflict.
+                            What the condition is about: Ready, NodePoolVmSizeImmutable,
+                            LicenseConflict or RestoreSourceUnknown.
                           type: string
                         status:
                           description: >-
                             "True" or "False". Ready is "True" when all resources composed so
-                            far are synced and ready. NodePoolVmSizeImmutable and
-                            LicenseConflict are "True" while the problem exists.
+                            far are synced and ready. The others are "True" while the problem
+                            exists.
                           type: string
                         reason:
                           description: Short CamelCase reason for the status, for example Creating or DuplicateSecret.

@@ -9,9 +9,9 @@ package main
 // namespace from the XR.
 //
 // An observed resource keeps its observed name in the render, whatever the function calls it. So a name is only proven
-// where the resource isn't observed: in the first render, or once the gates are open. Of the five resources that both
-// of these leave out, full-observe-only proves the names of k8gb-ip-role and knative-serving-cr, and backup-alone and
-// features-without-license the others.
+// where the resource isn't observed: in the first render, or once the gates are open. Of the six resources that both
+// of these leave out, full-observe-only proves the names of k8gb-ip-role and knative-serving-cr, full-restores that of
+// backup-restore, and backup-alone and features-without-license the others.
 
 import "slices"
 
@@ -65,7 +65,8 @@ var (
 		observeOnly: policies[observeOnly],
 		deprovision: {"Create", "Observe"},
 	}
-	// The CoreDNS Service is the chart's; it is only read.
+	// The CoreDNS Service is the chart's; it is only read. So is a Restore that is there: another one would put the old
+	// state back. Deprovision composes none.
 	readOnly = map[mode]list{
 		full:        {"Observe"},
 		provision:   {"Observe"},
@@ -80,6 +81,7 @@ var (
 		"backup-sa":                patchPolicies,
 		"controller-restart":       patchPolicies,
 		"k8gb-coredns-observe":     readOnly,
+		"backup-restore":           readOnly,
 	}
 )
 
@@ -119,6 +121,11 @@ var fullStatus = map[string]obj{
 		"principalId": fullBackupPrincipalID,
 	}},
 	"backup-storage-account": {"atProvider": obj{"id": fullStorageAccountID}},
+	"backup-role":            roleOn(fullBackupPrincipalID, fullStorageAccountID),
+	"backup-source-role":     roleOn(fullBackupPrincipalID, fullSourceAccountID),
+	"backup-config":          configFor("myctpbackups", "uxp-nightly"),
+	"backup-source-config":   configFor("oldctpbackups", "uxp-weekly"),
+	"backup-restore":         inTheCluster(obj{"phase": "Completed"}),
 	"knative-serving-cr":     inTheCluster(conditions(isReady)),
 	"k8gb-coredns-observe": inTheCluster(obj{
 		"loadBalancer": obj{"ingress": list{obj{"ip": "203.0.113.10"}}},
@@ -157,6 +164,11 @@ func settledExcept(changed string, status obj) list {
 		out = append(out, merge(r, obj{"spec": settledSpec(key)}))
 	}
 	return out
+}
+
+// settledWithout is settled, but for the resources missing.
+func settledWithout(missing ...string) list {
+	return slices.DeleteFunc(settled(), func(r any) bool { return slices.Contains(missing, keyOf(r.(obj))) })
 }
 
 // settledSpec is the spec that the function gave the resource.
@@ -204,10 +216,7 @@ func unsettled() list {
 		inTheCluster(obj{"loadBalancer": obj{"ingress": list{obj{"hostname": "lb.example.org"}}}}),
 		conditions(isReady, isSynced),
 	))
-	return slices.DeleteFunc(observed, func(r any) bool {
-		key := r.(obj)["metadata"].(obj)["annotations"].(obj)[resourceName].(string)
-		return slices.Contains(missing, key)
-	})
+	return slices.DeleteFunc(observed, func(r any) bool { return slices.Contains(missing, keyOf(r.(obj))) })
 }
 
 // --- What is expected ---
@@ -266,11 +275,11 @@ func wholeFirst() list {
 	return out
 }
 
-// wholeAll expects all 55 resources in this mode, in a control plane that has the identity of the backups, these UXP
+// wholeAll expects these resources in this mode, in a control plane that has the identity of the backups, these UXP
 // features and these releases deployed.
-func wholeAll(m mode, deployed []string, features ...feature) list {
-	out := make(list, 0, len(fullResources.keys))
-	for _, key := range fullResources.keys {
+func wholeAll(m mode, keys, deployed []string, features ...feature) list {
+	out := make(list, 0, len(keys))
+	for _, key := range keys {
 		opts := []option{in(m)}
 		if slices.Contains(deployed, key) {
 			opts = append(opts, markedReady)
@@ -307,7 +316,7 @@ func composesFull(keys []string, ready string, controlPlane obj) obj {
 // What waits for its first creation: for a release, the license or a value in a status.
 var (
 	behindUXP = []string{
-		"backup-identity", "backup-federation", "backup-role", "backup-sa", "controller-restart", "backup-restore",
+		"backup-identity", "backup-federation", "backup-role", "backup-source-role", "backup-sa", "controller-restart",
 	}
 	behindEnvoyGateway    = []string{"envoy-proxy-config", "gateway-class", "argocd-gateway", "argocd-httproute"}
 	behindKnativeOperator = []string{"knative-serving-ns", "knative-serving-cr"}
@@ -319,8 +328,10 @@ var (
 
 	atFirst = fullResources.without(slices.Concat(
 		behindAKS, behindEnvoyGateway, behindCertManager, behindArgoCD, behindLicense,
-		[]string{"k8gb-release", "upbound-runtime-config"},
+		[]string{"k8gb-release", "upbound-runtime-config", "backup-restore"},
 	)...)
+	// The Restore is the last to come: UXP needs its access to the backup first.
+	allButRestore = fullResources.without("backup-restore")
 )
 
 // --- The status of the XR ---
@@ -360,7 +371,7 @@ var (
 			"identityClientId": fullBackupClientID,
 			"lastBackupTime":   "2026-05-04T04:00:00Z",
 		},
-		"resources": obj{"total": 55, "synced": 55, "ready": 55, "syncedAndReady": 55},
+		"resources": obj{"total": 57, "synced": 57, "ready": 57, "syncedAndReady": 57},
 		"k8gb": obj{
 			"enabled":         "yes",
 			"nsName":          fullNSName,
@@ -378,8 +389,8 @@ var (
 	})
 	// Settled, but for one resource.
 	oneNotReady = merge(settledStatus, obj{
-		"resources":  obj{"total": 55, "synced": 55, "ready": 54, "syncedAndReady": 54},
-		"conditions": list{waiting(54, 55)},
+		"resources":  obj{"total": 57, "synced": 57, "ready": 56, "syncedAndReady": 56},
+		"conditions": list{waiting(56, 57)},
 	})
 )
 
@@ -396,7 +407,7 @@ func gateClosed(name, key string, reported obj, ready string, status obj) testCa
 		name:     name,
 		xr:       settledXR(nil),
 		observed: settledExcept(key, reported),
-		expected: append(list{composesFull(fullResources.keys, ready, status)}, wholeAll(full, marked, vpa, knative)...),
+		expected: append(list{composesFull(fullResources.keys, ready, status)}, wholeAll(full, fullResources.keys, marked, vpa, knative)...),
 	}
 }
 
@@ -447,18 +458,18 @@ func fullCases() []testCase {
 			expected: append(list{composesFull(atFirst, "False", fullFirstStatus)}, wholeFirst()...),
 		},
 
-		// Every resource. Knative Serving isn't ready yet, so UXP doesn't use it. k8gb's release isn't there yet, so it
-		// isn't marked.
+		// Every resource but the Restore. Knative Serving isn't ready yet, so UXP doesn't use it. k8gb's release isn't
+		// there yet, so it isn't marked.
 		{
 			name:     "full-gates-open-provision",
 			xr:       fullXR(obj{"managementMode": "Provision"}),
 			observed: gatesOpen(),
 			expected: append(list{
-				composesFull(fullResources.keys, "False", merge(openStatus, obj{
+				composesFull(allButRestore, "False", merge(openStatus, obj{
 					"resources":  obj{"total": 14, "synced": 3, "ready": 2, "syncedAndReady": 1},
 					"conditions": list{waiting(1, 14)},
 				})),
-			}, wholeAll(provision, []string{
+			}, wholeAll(provision, allButRestore, []string{
 				"uxp-release", "certmanager-release", "envoy-gateway-release", "argocd-release",
 				"knative-operator-release",
 			}, vpa)...),
@@ -471,29 +482,37 @@ func fullCases() []testCase {
 			observed: settled(),
 			expected: append(list{
 				composesFull(fullResources.keys, "True", settledStatus),
-			}, wholeAll(full, releasesMarkedReady, vpa, knative)...),
+			}, wholeAll(full, fullResources.keys, releasesMarkedReady, vpa, knative)...),
+		},
+
+		// The last one. Nothing updates the Restore or deletes it with its Object.
+		{
+			name:     "full-restores",
+			xr:       settledXR(nil),
+			observed: withCurrentUXP(settledWithout("backup-restore")),
+			expected: list{wholeFull("backup-restore", withSpec("managementPolicies", list{"Observe", "Create"}))},
 		},
 
 		// The other two modes. k8gb's release waits for its role, but one that is there stays, and so does what UXP uses.
-		// The parent zone gets no address that the load balancer doesn't have.
+		// The parent zone gets no address that the load balancer doesn't have. Nothing is restored on the way out.
 		{
 			name:     "full-observe-only",
 			xr:       fullXR(obj{"managementMode": "ObserveOnly"}),
 			observed: unsettled(),
 			expected: append(list{
 				composesFull(fullResources.keys, "False", merge(settledStatus, obj{
-					"resources": obj{"total": 52, "synced": 52, "ready": 52, "syncedAndReady": 52},
+					"resources": obj{"total": 54, "synced": 54, "ready": 54, "syncedAndReady": 54},
 					"k8gb":      merge(noDelegation, obj{"coreDNSEndpoint": "lb.example.org"}),
 				})),
-			}, wholeAll(observeOnly, releasesMarkedReady, vpa, knative)...),
+			}, wholeAll(observeOnly, fullResources.keys, releasesMarkedReady, vpa, knative)...),
 		},
 		{
 			name:     "full-deprovision",
 			xr:       settledXR(obj{"managementMode": "Deprovision"}),
 			observed: settled(),
 			expected: append(list{
-				composesFull(fullResources.keys, "True", settledStatus),
-			}, wholeAll(deprovision, releasesMarkedReady, vpa, knative)...),
+				composesFull(allButRestore, "True", settledStatus),
+			}, wholeAll(deprovision, allButRestore, releasesMarkedReady, vpa, knative)...),
 		},
 
 		// What closes a gate.

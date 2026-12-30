@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 
 	"k8s.io/utils/ptr"
@@ -21,7 +22,7 @@ const (
 
 // backupAccess gives UXP's controller access to the storage account of its
 // backups: a managed identity that its service account acts as, through AKS
-// workload identity. It also restores a backup, which needs that access.
+// workload identity. The same identity may read the one that it restores from.
 type backupAccess struct{ noValidate }
 
 func (backupAccess) Build(in *input) (built, error) {
@@ -96,19 +97,9 @@ func (backupAccess) Build(in *input) (built, error) {
 		}),
 		keyBackupRole: roleAssignment(in, "Storage Blob Data Contributor", in.backupGrant),
 	}
-	if in.backup.restoreFrom != (blobContainer{}) && in.backup.restoreName != "" {
-		models[keyBackupRestore] = object(in, map[string]any{
-			"apiVersion": backupAPI,
-			"kind":       "Restore",
-			"metadata":   map[string]any{"name": in.id + "-restore"},
-			"spec": map[string]any{
-				"backupRef": map[string]any{"name": in.backup.restoreName},
-				// The account is an endpoint here, not a storage_account as in the
-				// BackupConfig.
-				"backupLocation": backupStorage(in.backup.restoreFrom.container,
-					map[string]any{"endpoint": in.backup.restoreFrom.account + ".blob.core.windows.net"}),
-			},
-		})
+	var messages []string
+	if in.backup.foreignAccount() {
+		messages = sourceRole(in, models)
 	}
 
 	var waitsFor []string
@@ -118,12 +109,32 @@ func (backupAccess) Build(in *input) (built, error) {
 	if in.oidcIssuer == "" {
 		waitsFor = append(waitsFor, "aks reports its OIDC issuer")
 	}
-	messages := slices.Concat(
+	messages = slices.Concat(
+		messages,
 		gate(in, models, len(waitsFor) == 0, enumerate(waitsFor),
-			keyBackupIdentity, keyBackupFederation, keyBackupRole, keyBackupServiceAccount, keyControllerRestart, keyBackupRestore),
+			keyBackupIdentity, keyBackupFederation, keyBackupRole, keyBackupSourceRole, keyBackupServiceAccount, keyControllerRestart),
 		gate(in, models, in.backupGrant.complete(),
 			"backup-identity reports its principal id and backup-storage-account its id", keyBackupRole),
+		gate(in, models, in.sourceGrant.principalID != "", "backup-identity reports its principal id", keyBackupSourceRole),
 	)
 	resources, err := toComposedResources(in, models)
 	return built{resources: resources, messages: messages}, err
+}
+
+// sourceRole adds the role that lets UXP's controller read the storage account to
+// restore from, which is none of this control plane's. It has no business writing
+// there. Where nothing says where the account is, there is no role.
+//
+// Azure can't change a role assignment, so one for another account or identity goes
+// first. The next run composes the right one.
+func sourceRole(in *input, models map[resource.Name]any) []string {
+	switch there := in.assigned(keyBackupSourceRole); {
+	case in.sourceGrant.scope == "":
+		return []string{fmt.Sprintf("%s: composed once backup.installFrom.storageAccountId has the resource ID of the storage account %s",
+			keyBackupSourceRole, in.backup.restoreFrom.account)}
+	case there.scope != "" && !there.same(in.sourceGrant):
+		return []string{fmt.Sprintf("%s: composed for %s once the one for %s is deleted", keyBackupSourceRole, in.sourceGrant.scope, there.scope)}
+	}
+	models[keyBackupSourceRole] = roleAssignment(in, "Storage Blob Data Reader", in.sourceGrant)
+	return nil
 }

@@ -22,17 +22,7 @@ func backupCases() []testCase {
 				deployedRelease("uxp"),
 			},
 			expected: list{
-				withStatus(composes(
-					smallest,
-					[]ref{
-						{accountType, "mybackup001"},
-						{containerType, "test-cp-backup-container"},
-						{identityType, "test-cp-backup-identity"},
-						{federationType, "test-cp-backup-federation"},
-					},
-					objects("backup-config", "backup-rbac", "backup-rbac-binding", "backup-sa", "controller-restart"),
-					usages("backup-storage-network", "backup-container-storage"),
-				), obj{"backup": exact(obj{"enabled": "yes", "containerRef": "mybackup001/uxp-backups"})}),
+				withStatus(composesBackup(), obj{"backup": exact(obj{"enabled": "yes", "containerRef": "mybackup001/uxp-backups"})}),
 				expect(ref{accountType, "mybackup001"}, forProvider(obj{"location": "eastus"})),
 				expect(object("backup-sa"), manifest(obj{"metadata": obj{"annotations": exact(obj{})}})),
 				expect(uxp, exactValues(uxpValues(obj{"metering": uxpMetering}))),
@@ -80,7 +70,294 @@ func backupCases() []testCase {
 				expect(object("backup-sa"), manifest(obj{"metadata": obj{"annotations": identityAnnotation("client-2")}})),
 			},
 		},
+
+		// The backup of another control plane. Its container gets a BackupConfig of its own, and UXP may only read its
+		// storage account. The Restore waits until UXP can.
+		{
+			name: "with-install-from",
+			xr:   xr(installFrom(otherAccount)),
+			observed: list{
+				cluster,
+				deployedRelease("uxp"),
+				identity(reported(obj{"clientId": "client-1", "principalId": "principal-1"})),
+			},
+			expected: list{
+				expect(object("backup-source-config"), manifest(exact(sourceConfig("oldbackup001", "uxp-old")).(obj))),
+				expect(sourceRole, forProvider(exact(obj{
+					"principalId":        "principal-1",
+					"roleDefinitionName": "Storage Blob Data Reader",
+					"scope":              sourceAccountID,
+				}).(obj))),
+				composesBackup(object("backup-source-config"), sourceRole),
+			},
+		},
+
+		// UXP can read it. Nothing updates the Restore or deletes it with its Object.
+		{
+			name:     "install-from-restores",
+			xr:       xr(installFrom(otherAccount)),
+			observed: withAccess(nil),
+			expected: list{
+				expect(restoreObject, merge(
+					obj{"managementPolicies": list{"Observe", "Create"}},
+					manifest(exact(restoreOf("test-cp-backup-source", "old-cp-backup-002")).(obj)),
+				)),
+				composesBackup(object("backup-source-config"), sourceRole, ownRole, restoreObject),
+			},
+		},
+
+		// The backup is in the control plane's own container, which UXP can read already.
+		{
+			name:     "install-from-own-container",
+			xr:       xr(installFrom(obj{"location": "mybackup001/uxp-backups", "name": "lost-cp-backup-007"})),
+			observed: withAccess(nil),
+			expected: list{
+				expect(restoreObject, manifest(exact(restoreOf("test-cp-backup", "lost-cp-backup-007")).(obj))),
+				composesBackup(ownRole, restoreObject),
+			},
+		},
+
+		// Another container in the control plane's own storage account: the role is for the whole account.
+		{
+			name: "install-from-own-account",
+			xr:   xr(installFrom(obj{"location": "mybackup001/uxp-other", "name": "old-cp-backup-002"})),
+			observed: withAccess(map[string]obj{
+				"backup-source-config": {"status": merge(configFor("mybackup001", "uxp-other"), conditions(isReady))},
+			}),
+			expected: list{
+				expect(object("backup-source-config"), manifest(exact(sourceConfig("mybackup001", "uxp-other")).(obj))),
+				expect(restoreObject, manifest(exact(restoreOf("test-cp-backup-source", "old-cp-backup-002")).(obj))),
+				composesBackup(object("backup-source-config"), ownRole, restoreObject),
+			},
+		},
+
+		// Nothing says where the other storage account is, so UXP can't get access to it. That is reported, and nothing is
+		// restored.
+		{
+			name:     "install-from-without-account-id",
+			xr:       xr(installFrom(less(otherAccount, "storageAccountId"))),
+			observed: withAccess(map[string]obj{"backup-source-role": nil}),
+			expected: list{withStatus(composesBackup(object("backup-source-config"), ownRole), obj{"conditions": list{
+				obj{"type": "Ready"},
+				obj{
+					"type":   "RestoreSourceUnknown",
+					"status": "True",
+					"reason": "MissingField",
+					"message": "The backup to restore is in the storage account oldbackup001, which isn't this control plane's own, " +
+						"so UXP needs access to it. Set backup.installFrom.storageAccountId to its resource ID, which " +
+						"'az storage account show --name oldbackup001 --query id' prints. Until then nothing is restored.",
+				},
+			}})},
+		},
+
+		// UXP's release has the client id, but is still ready from before: its upgrade runs, and the controller can't log
+		// in yet.
+		{
+			name: "install-from-uxp-upgrades",
+			xr:   xr(installFrom(otherAccount)),
+			observed: withAccess(map[string]obj{
+				"uxp-release": {"status": merge(deployed, conditions(merge(isReady, obj{"observedGeneration": 1})))},
+			}),
+			expected: list{composesBackup(object("backup-source-config"), sourceRole, ownRole)},
+		},
+
+		// The BackupConfig in the cluster is still for the container before.
+		{
+			name: "install-from-config-for-other",
+			xr:   xr(installFrom(otherAccount)),
+			observed: withAccess(map[string]obj{
+				"backup-source-config": {"status": merge(configFor("before001", "uxp-old"), conditions(isReady))},
+			}),
+			expected: list{composesBackup(object("backup-source-config"), sourceRole, ownRole)},
+		},
+
+		// The role is for the storage account before, whatever its spec says. Azure can't change it, so it goes, and once it
+		// is gone one for the right account is composed, as in install-from-role-gone.
+		{
+			name: "install-from-changed",
+			xr:   xr(installFrom(otherAccount)),
+			observed: withAccess(map[string]obj{
+				"backup-source-role": {
+					"spec":   forProvider(obj{"principalId": "principal-1", "scope": sourceAccountID}),
+					"status": merge(roleOn("principal-1", accountID("before001")), conditions(isReady)),
+				},
+			}),
+			expected: list{composesBackup(object("backup-source-config"), ownRole)},
+		},
+		{
+			name:     "install-from-role-gone",
+			xr:       xr(installFrom(otherAccount)),
+			observed: withAccess(map[string]obj{"backup-source-role": nil}),
+			expected: list{
+				expect(sourceRole, forProvider(obj{"scope": sourceAccountID})),
+				composesBackup(object("backup-source-config"), sourceRole, ownRole),
+			},
+		},
+
+		// Restored. From here on the Object only watches, also when UXP's release fails for a while.
+		{
+			name: "install-from-restored",
+			xr:   xr(installFrom(otherAccount)),
+			observed: list{
+				observed("uxp-release", uxp, obj{"atProvider": obj{"state": "failed"}}),
+				merge(observed("backup-restore", restoreObject, inTheCluster(obj{"phase": "Completed"})), obj{
+					"spec": merge(obj{"managementPolicies": list{"Observe", "Create"}},
+						manifest(restoreOf("test-cp-backup-source", "old-cp-backup-002"))),
+				}),
+			},
+			expected: list{expect(restoreObject, obj{"managementPolicies": list{"Observe"}})},
+		},
+
+		// Someone deleted the finished Restore in the cluster. Another one would put the old state back.
+		{
+			name: "install-from-restore-deleted",
+			xr:   xr(installFrom(otherAccount)),
+			observed: append(withAccess(nil), merge(observed("backup-restore", restoreObject, obj{}), obj{
+				"spec": obj{"managementPolicies": list{"Observe"}},
+			})),
+			expected: list{expect(restoreObject, obj{"managementPolicies": list{"Observe"}})},
+		},
+
+		// An earlier version left the Object of a Restore that UXP refuses. It keeps that until UXP can read the backup.
+		{
+			name:     "install-from-upgraded-waits",
+			xr:       xr(installFrom(otherAccount)),
+			observed: append(withAccess(map[string]obj{"backup-source-role": nil}), refusedRestore),
+			expected: list{expect(restoreObject, manifest(obj{"spec": exact(refusedSpec)}))},
+		},
+		{
+			name:     "install-from-upgraded-restores",
+			xr:       xr(installFrom(otherAccount)),
+			observed: append(withAccess(nil), refusedRestore),
+			expected: list{expect(restoreObject, merge(
+				obj{"managementPolicies": list{"Observe", "Create"}},
+				manifest(exact(restoreOf("test-cp-backup-source", "old-cp-backup-002")).(obj)),
+			))},
+		},
 	}
+}
+
+// installFrom is the backup of the control plane test-cp, which restores from another one.
+func installFrom(from obj) obj {
+	return obj{"backup": obj{"enabled": "yes", "location": "mybackup001/uxp-backups", "installFrom": from}}
+}
+
+func accountID(name string) string {
+	return "/subscriptions/other-subscription-id/resourceGroups/old-cp-rg/providers/Microsoft.Storage/storageAccounts/" + name
+}
+
+var (
+	sourceAccountID = accountID("oldbackup001")
+	otherAccount    = obj{"location": "oldbackup001/uxp-old", "storageAccountId": sourceAccountID, "name": "old-cp-backup-002"}
+
+	ownRole       = ref{roleAssignmentType, "test-cp-backup-role"}
+	sourceRole    = ref{roleAssignmentType, "test-cp-backup-source-role"}
+	restoreObject = object("backup-restore")
+
+	refusedSpec = obj{
+		"backupRef": obj{"name": "old-cp-backup-002"},
+		"backupLocation": obj{
+			"provider":    "Azure",
+			"bucket":      "uxp-old",
+			"credentials": obj{"source": "InjectedIdentity"},
+			"config":      obj{"endpoint": "oldbackup001.blob.core.windows.net"},
+		},
+	}
+	refusedRestore = merge(observed("backup-restore", restoreObject, conditions(notReady, notSynced)), obj{
+		"spec": merge(obj{"managementPolicies": list{"*"}}, manifest(obj{
+			"apiVersion": "admin.uxp.upbound.io/v1beta1",
+			"kind":       "Restore",
+			"metadata":   obj{"name": "test-cp-restore"},
+			"spec":       refusedSpec,
+		})),
+	})
+)
+
+func sourceConfig(account, container string) obj {
+	return obj{
+		"apiVersion": "admin.uxp.upbound.io/v1beta1",
+		"kind":       "BackupConfig",
+		"metadata":   obj{"name": "test-cp-backup-source"},
+		"spec": obj{"objectStorage": obj{
+			"provider":    "Azure",
+			"bucket":      container,
+			"credentials": obj{"source": "InjectedIdentity"},
+			"config":      obj{"storage_account": account},
+		}},
+	}
+}
+
+// reported is the status of a managed resource whose provider reports these fields.
+func reported(fields obj) obj { return obj{"atProvider": fields} }
+
+func restoreOf(config, backup string) obj {
+	return obj{
+		"apiVersion": "admin.uxp.upbound.io/v1beta1",
+		"kind":       "Restore",
+		"metadata":   obj{"name": "test-cp-restore"},
+		"spec":       obj{"configRef": obj{"name": config}, "backupName": backup},
+	}
+}
+
+// withAccess is a control plane whose UXP can read its own container and the one to restore from, with these fields of
+// some of the resources instead; nil removes one. The XR decides which of these are composed.
+func withAccess(changes map[string]obj) list {
+	ready := func(status obj) obj { return merge(status, conditions(isReady, isSynced)) }
+	all := list{
+		observed("aks", aks, ready(obj{"aks": obj{"oidcUrl": "https://issuer.example.org"}})),
+		merge(deployedRelease("uxp"), obj{"spec": uxpValues(obj{"customAnnotations": identityAnnotation("client-1")})}),
+		observed("backup-storage-account", ref{accountType, "mybackup001"}, ready(reported(obj{"id": accountID("mybackup001")}))),
+		observed("backup-identity", ref{identityType, "test-cp-backup-identity"},
+			ready(reported(obj{"clientId": "client-1", "principalId": "principal-1"}))),
+		observed("backup-federation", ref{federationType, "test-cp-backup-federation"}, ready(nil)),
+		observed("controller-restart", object("controller-restart"), ready(nil)),
+		observed("backup-role", ownRole, ready(roleOn("principal-1", accountID("mybackup001")))),
+		observed("backup-config", object("backup-config"), ready(configFor("mybackup001", "uxp-backups"))),
+		observed("backup-source-role", sourceRole, ready(roleOn("principal-1", sourceAccountID))),
+		observed("backup-source-config", object("backup-source-config"), ready(configFor("oldbackup001", "uxp-old"))),
+	}
+	var out list
+	for _, r := range withCurrentUXP(all) {
+		change, ok := changes[keyOf(r.(obj))]
+		if ok && change == nil {
+			continue
+		}
+		out = append(out, merge(r.(obj), change))
+	}
+	return out
+}
+
+// withCurrentUXP makes UXP's release ready with the spec that it has, the second.
+func withCurrentUXP(observed list) list {
+	out := make(list, 0, len(observed))
+	for _, r := range observed {
+		if r := r.(obj); keyOf(r) == "uxp-release" {
+			out = append(out, merge(r, obj{
+				"metadata": merge(r["metadata"].(obj), obj{"generation": 2}),
+				"status":   merge(r["status"].(obj), conditions(merge(isReady, obj{"observedGeneration": 2}), isSynced)),
+			}))
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// composesBackup expects the XR to compose the smallest control plane, what every backup has once UXP runs but for its
+// role, and more.
+func composesBackup(more ...ref) obj {
+	return composes(
+		smallest,
+		[]ref{
+			{accountType, "mybackup001"},
+			{containerType, "test-cp-backup-container"},
+			{identityType, "test-cp-backup-identity"},
+			{federationType, "test-cp-backup-federation"},
+		},
+		objects("backup-config", "backup-rbac", "backup-rbac-binding", "backup-sa", "controller-restart"),
+		usages("backup-storage-network", "backup-container-storage"),
+		more,
+	)
 }
 
 // exactValues expects the complete values of a release, and nothing about the rest of its forProvider.

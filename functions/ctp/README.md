@@ -13,7 +13,7 @@ plane and the XR's status.
 | `names.go` | composition resource name, kind and `metadata.name` of every resource |
 | `models.go` | what the components share: a Helm release, an object in the cluster, a role assignment, the ProviderConfigs |
 | `network.go`, `cluster.go`, `uxp.go`, `certmanager.go` | what every control plane has |
-| `backup.go`, `backupaccess.go`, `license.go`, `licenseguard.go`, `podautoscaler.go`, `knative.go`, `runtimeconfig.go` | the options of UXP |
+| `backup.go`, `backupaccess.go`, `restore.go`, `license.go`, `licenseguard.go`, `podautoscaler.go`, `knative.go`, `runtimeconfig.go` | the options of UXP |
 | `envoygateway.go`, `k8gb.go`, `argocd.go` | the add-ons that serve traffic, and what they share |
 | `managementpolicies.go` | what `managementMode` means for the managed resources |
 | `usages.go` | the order of deletion |
@@ -35,6 +35,10 @@ A component depends only on the input, never on another component, so the order 
   delete that when it goes.
 - A `RoleAssignment` has no references. It waits until the ids that it needs are in the status of other resources (`roleGrant` in
   `models.go`).
+- Azure can't change a role assignment. When `backup.installFrom` names another storage account, `backup-source-role` is left out,
+  so that Crossplane deletes it, and then composed again for the new account (`backupaccess.go`).
+- A restore overwrites what is in the cluster, so it happens once. The `Object` of the `Restore` may create it, and only observes
+  once there was one (`restore.go`).
 - Two values of the status are also inputs. The other `ControlPlane`s read `status.controlplane.license` to decide whose license a
   Secret is. The `ControlPlane` itself reads `status.controlplane.k8gb.glueAddresses`, so that the address it gave the parent zone
   stays there.

@@ -70,10 +70,33 @@ type backupParameters struct {
 	// Both are empty when nothing is to be restored.
 	restoreFrom blobContainer
 	restoreName string
+	// restoreAccountID is the resource ID of the storage account in restoreFrom, as
+	// the XR has it.
+	restoreAccountID string
+}
+
+// restores reports whether the control plane starts from an earlier backup.
+func (b backupParameters) restores() bool {
+	return b.enabled && b.restoreFrom != (blobContainer{}) && b.restoreName != ""
+}
+
+// foreignContainer reports whether that is in another container than the control
+// plane's own, and foreignAccount whether it is in another storage account.
+func (b backupParameters) foreignContainer() bool {
+	return b.restores() && b.restoreFrom != b.location
+}
+
+func (b backupParameters) foreignAccount() bool {
+	return b.restores() && b.restoreFrom.account != b.location.account
 }
 
 // blobContainer is a container in a storage account.
 type blobContainer struct{ account, container string }
+
+func (c blobContainer) String() string { return c.account + "/" + c.container }
+
+// accountOf is the name of the storage account that has this resource ID.
+func accountOf(resourceID string) string { return resourceID[strings.LastIndex(resourceID, "/")+1:] }
 
 type k8gbParameters struct {
 	feature
@@ -118,6 +141,7 @@ func parseParameters(in *azurev1alpha1.ControlPlaneSpecParameters) *parameters {
 	if from := b.InstallFrom; from != nil {
 		p.backup.restoreFrom = parseBlobContainer(ptr.Deref(from.Location, ""))
 		p.backup.restoreName = ptr.Deref(from.Name, "")
+		p.backup.restoreAccountID = ptr.Deref(from.StorageAccountID, "")
 	}
 
 	if in.License != nil && in.License.SecretRef != nil {

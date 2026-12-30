@@ -1,6 +1,6 @@
 package main
 
-// Everything that the XR with every add-on on composes: 55 resources, each written out whole with its name, annotations
+// Everything that the XR with every add-on on composes: 57 resources, each written out whole with its name, annotations
 // and spec. The cases that render it are in full.go.
 
 import (
@@ -24,7 +24,11 @@ var fullParameters = obj{
 		"location":     "myctpbackups/uxp-nightly",
 		"bucketRegion": "northeurope",
 		"schedule":     "0 4 * * *",
-		"installFrom":  obj{"location": "oldctpbackups/uxp-weekly", "name": "old-ctp-042"},
+		"installFrom": obj{
+			"location":         "oldctpbackups/uxp-weekly",
+			"storageAccountId": fullSourceAccountID,
+			"name":             "old-ctp-042",
+		},
 	},
 	"license": obj{"secretRef": obj{"name": "uxp-license-my-ctp", "namespace": "licenses"}},
 	// The bounds reach nothing.
@@ -60,6 +64,10 @@ const (
 	fullResourceGroup      = "/subscriptions/subscription-id/resourceGroups/observed-rg"
 	fullStorageAccountID   = fullResourceGroup + "/providers/Microsoft.Storage/storageAccounts/observedaccount"
 )
+
+// fullSourceAccountID is the storage account of the backup to restore. It is in another subscription.
+const fullSourceAccountID = "/subscriptions/other-subscription-id/resourceGroups/old-ctp-rg" +
+	"/providers/Microsoft.Storage/storageAccounts/oldctpbackups"
 
 // composed is a composed resource.
 type composed struct {
@@ -182,8 +190,8 @@ func composeFull() *catalog {
 	addK8gb(c)
 	addArgoCD(c)
 	addUsages(c)
-	if len(c.keys) != 55 {
-		panic(fmt.Sprintf("%d resources, not 55", len(c.keys)))
+	if len(c.keys) != 57 {
+		panic(fmt.Sprintf("%d resources, not 57", len(c.keys)))
 	}
 	return c
 }
@@ -276,19 +284,22 @@ func addBackup(c *catalog) {
 		"apiVersion": "admin.uxp.upbound.io/v1beta1",
 		"kind":       "Restore",
 		"metadata":   obj{"name": "my-ctp-restore"},
-		"spec": obj{
-			"backupRef": obj{"name": "old-ctp-042"},
-			"backupLocation": obj{
-				"provider":    "Azure",
-				"bucket":      "uxp-weekly",
-				"credentials": obj{"source": "InjectedIdentity"},
-				"config":      obj{"endpoint": "oldctpbackups.blob.core.windows.net"},
-			},
-		},
+		"spec":       obj{"configRef": obj{"name": "my-ctp-backup-source"}, "backupName": "old-ctp-042"},
+	})
+	c.inCluster("backup-source-config", "my-ctp-backup-source-config", obj{
+		"apiVersion": "admin.uxp.upbound.io/v1beta1",
+		"kind":       "BackupConfig",
+		"metadata":   obj{"name": "my-ctp-backup-source"},
+		"spec": obj{"objectStorage": obj{
+			"provider":    "Azure",
+			"bucket":      "uxp-weekly",
+			"credentials": obj{"source": "InjectedIdentity"},
+			"config":      obj{"storage_account": "oldctpbackups"},
+		}},
 	})
 }
 
-// UXP's access to the storage account, through AKS workload identity.
+// UXP's access to the storage account and to the one it restores from, through AKS workload identity.
 func addBackupAccess(c *catalog) {
 	c.inAzure("backup-identity", ref{identityType, "my-ctp-backup-identity"}, inResourceGroup(obj{
 		"name":     "my-ctp-backup-identity",
@@ -304,6 +315,11 @@ func addBackupAccess(c *catalog) {
 		"principalId":        fullBackupPrincipalID,
 		"roleDefinitionName": "Storage Blob Data Contributor",
 		"scope":              fullStorageAccountID,
+	})
+	c.inAzure("backup-source-role", ref{roleAssignmentType, "my-ctp-backup-source-role"}, obj{
+		"principalId":        fullBackupPrincipalID,
+		"roleDefinitionName": "Storage Blob Data Reader",
+		"scope":              fullSourceAccountID,
 	})
 	c.inCluster("backup-sa", "my-ctp-backup-sa", obj{
 		"apiVersion": "v1",
