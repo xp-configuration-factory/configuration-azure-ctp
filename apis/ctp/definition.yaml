@@ -113,7 +113,11 @@ spec:
                     properties:
                       enabled:
                         type: string
-                        description: Enable UXP backup for this control plane ("yes" or "no").
+                        description: >-
+                          Enable UXP backup for this control plane ("yes" or "no"). Switching it
+                          off again in managementMode Full deletes the storage account and
+                          container named in location, with the backups in them; the other modes
+                          keep them.
                         default: "no"
                         enum: ["yes", "no"]
                       location:
@@ -121,9 +125,10 @@ spec:
                         description: >-
                           Azure Blob container reference for backup storage in the form
                           "<storage-account-name>/<container-name>". The storage account and
-                          container are created if missing. They live in the control plane's
-                          resource group, so managementMode Full deletes them with the control
-                          plane; the other modes never delete them.
+                          container are created if missing, in the control plane's resource
+                          group. managementMode Full deletes them, with the backups in them, when
+                          the control plane is deleted and also when backup is switched off; the
+                          other modes never delete them.
                         pattern: '^[a-z0-9]+/[a-z0-9-]+$'
                       bucketRegion:
                         type: string
@@ -173,7 +178,10 @@ spec:
                             description: Name of the secret containing the UXP license JSON.
                           namespace:
                             type: string
-                            description: Namespace of the secret.
+                            description: >-
+                              Namespace on the management cluster that the Secret is read from,
+                              whatever namespace the ControlPlane itself is in. Only the key
+                              license.json of the Secret is copied into the new cluster.
                             default: default
                         required:
                         - name
@@ -182,8 +190,9 @@ spec:
                   providerVerticalPodAutoscaling:
                     type: object
                     description: >-
-                      Enable Vertical Pod Autoscaling for UXP providers. Requires Metrics Server
-                      and VPA v1.4+ pre-installed on the AKS cluster. Needs a Standard or higher license.
+                      Enable Vertical Pod Autoscaling for UXP providers. When enabled, the Vertical Pod
+                      Autoscaler is installed automatically on the AKS cluster, once the license is ready
+                      if one is set; AKS brings the Metrics Server. Needs a Standard or higher license.
                     properties:
                       enabled:
                         type: string
@@ -206,8 +215,9 @@ spec:
                     type: object
                     description: >-
                       Enable Knative scale-to-zero for UXP functions. When enabled, Knative Serving is
-                      installed automatically on the AKS cluster (cert-manager, its dependency, is always
-                      installed). Needs a Standard or higher license.
+                      installed automatically on the AKS cluster, once the license is ready if one is
+                      set; cert-manager, which it needs, is always installed. Needs a Standard or
+                      higher license.
                     properties:
                       enabled:
                         type: string
@@ -222,7 +232,7 @@ spec:
                     description: >-
                       Enable k8gb (Kubernetes Global Balancer) for health-aware, DNS-based global
                       failover. Installs the k8gb operator and CoreDNS exposed via an Azure Standard
-                      Load Balancer, and provisions an Envoy Gateway data plane. See docs/ctp-addons-implementation-plan.md.
+                      Load Balancer, and provisions an Envoy Gateway data plane.
                     properties:
                       enabled:
                         type: string
@@ -242,7 +252,9 @@ spec:
                           plane. Defaults to azure-<location>-<id> when omitted.
                       strategy:
                         type: string
-                        description: k8gb failover strategy for Gslb resources on this cluster.
+                        description: >-
+                          Has no effect: meant as the k8gb strategy of the Gslb resources on this
+                          cluster, but this configuration creates none.
                         enum:
                         - failover
                         - roundRobin
@@ -268,7 +280,8 @@ spec:
                     description: >-
                       How Crossplane reconciles this control plane's resources.
                       Full (default) manages the entire lifecycle including
-                      deletion (standard Crossplane behavior). Provision creates
+                      deletion (standard Crossplane behavior), also of the
+                      backup storage with its backups. Provision creates
                       and adopts resources and keeps them updated but never
                       deletes them, so the control plane persists (orphans) when
                       this XR is removed and is re-adopted on the next apply -
@@ -276,7 +289,14 @@ spec:
                       adopts and watches without making changes (safe take-over).
                       Deprovision is the pipeline's decommission signal: it adopts
                       and deletes (Create/Observe/Delete) without Update, so a
-                      drifted control plane is torn down rather than reconciled.
+                      drifted control plane is torn down rather than reconciled;
+                      it does not delete the backup storage. Two resources inside
+                      the AKS cluster do not follow the mode and are only removed
+                      with the cluster. The Helm release of the Knative operator is
+                      created, except in ObserveOnly, but never updated or
+                      deleted. The ConfigMap <id>-workloadidentity-settings in
+                      the namespace default is created and updated in every mode,
+                      ObserveOnly included, and never deleted.
                     type: string
                     enum:
                     - Provision
@@ -310,13 +330,21 @@ spec:
                     type: object
                     properties:
                       version:
-                        description: UXP Helm chart version deployed on this control plane.
+                        description: >-
+                          UXP Helm chart version requested for this control plane, also before it
+                          is installed.
                         type: string
                       ready:
-                        description: True when the UXP Helm Release is Ready (all UXP pods running).
+                        description: >-
+                          True while the state of the UXP Helm release is "deployed". Neither the
+                          Ready condition of the Release nor the UXP pods are looked at, so it can be
+                          true while one of them is not ready.
                         type: boolean
                   backup:
-                    description: Backup status — populated once the AKS cluster is ready and backup is enabled.
+                    description: >-
+                      Backup status. It is there as soon as backup is enabled, also before the AKS
+                      cluster exists, and doesn't say that a backup has been taken: lastBackupTime
+                      follows once a scheduled backup has run.
                     type: object
                     properties:
                       enabled:
@@ -348,11 +376,14 @@ spec:
                             type: string
                             description: Namespace of the Secret.
                   resources:
-                    description: Managed resource health summary across all composed resources.
+                    description: >-
+                      Health summary of the resources this ControlPlane has composed so far. All of
+                      them count, not only managed resources: the Usages and the composed Network and
+                      AKS too. What the Network and the AKS compose themselves is not counted.
                     type: object
                     properties:
                       total:
-                        description: Total number of composed managed resources.
+                        description: Number of composed resources of any kind that exist so far.
                         type: integer
                       synced:
                         description: Number of composed resources with Synced=True.
@@ -419,6 +450,39 @@ spec:
                           vmSize when an in-place change was attempted — see the
                           NodePoolVmSizeImmutable condition for remediation guidance.
                         type: string
+                  conditions:
+                    description: >-
+                      Conditions specific to this control plane, separate from the ones
+                      Crossplane reports in status.conditions. Ready is always listed; the
+                      others are listed only while they apply. NodePoolVmSizeImmutable:
+                      nodes.vmSize differs from the VM size of the running node pool, which
+                      can't be changed in place. LicenseConflict: another ControlPlane owns the
+                      license Secret.
+                    type: array
+                    items:
+                      type: object
+                      description: One condition of the control plane.
+                      properties:
+                        type:
+                          description: >-
+                            What the condition is about: Ready, NodePoolVmSizeImmutable or
+                            LicenseConflict.
+                          type: string
+                        status:
+                          description: >-
+                            "True" or "False". Ready is "True" when all resources composed so
+                            far are synced and ready. NodePoolVmSizeImmutable and
+                            LicenseConflict are "True" while the problem exists.
+                          type: string
+                        reason:
+                          description: Short CamelCase reason for the status, for example Creating or DuplicateSecret.
+                          type: string
+                        message:
+                          description: >-
+                            Details for a human reader, for example how many resources are
+                            ready, which ControlPlane owns the license Secret, or what to
+                            change.
+                          type: string
             type: object
         required:
         - spec
