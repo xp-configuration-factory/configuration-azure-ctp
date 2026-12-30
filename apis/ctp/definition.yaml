@@ -13,6 +13,31 @@ spec:
   versions:
   - name: v1alpha1
     referenceable: true
+    additionalPrinterColumns:
+    - name: ID
+      type: string
+      description: ID of the control plane, from which the names of its resources are derived
+      jsonPath: .spec.parameters.id
+    - name: LOCATION
+      type: string
+      description: Azure region of the control plane
+      jsonPath: .spec.parameters.location
+    - name: VERSION
+      type: string
+      description: Kubernetes version set for the AKS cluster
+      jsonPath: .spec.parameters.version
+    - name: UXP
+      type: string
+      description: UXP Helm chart version set for the control plane, also before it is installed
+      jsonPath: .status.controlplane.uxp.version
+    - name: MODE
+      type: string
+      description: >-
+        How Crossplane manages the control plane's resources. Deleting the
+        ControlPlane deletes them in the modes Full and Deprovision (Deprovision
+        keeps the backup storage), and leaves them running in Provision and
+        ObserveOnly.
+      jsonPath: .spec.parameters.managementMode
     schema:
       openAPIV3Schema:
         description: ControlPlane is the Schema for creating Azure AKS clusters configured as Upbound control planes with optional UXP backup.
