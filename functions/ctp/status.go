@@ -16,14 +16,15 @@ import (
 // by whoever delegates the zone.
 func statusOf(in *input) (map[string]any, error) {
 	status := azurev1alpha1.ControlPlaneStatusControlplane{
-		// Nothing says yet when the XR was created.
-		Created:    ptr.To(""),
 		Uxp:        &azurev1alpha1.ControlPlaneStatusControlplaneUxp{Version: ptr.To(in.uxpVersion), Ready: ptr.To(in.deployed[keyUXPRelease])},
 		Backup:     backupStatus(in),
 		Resources:  resourcesStatus(in),
 		Nodes:      &azurev1alpha1.ControlPlaneStatusControlplaneNodes{VMSize: ptr.To(ptr.Deref(in.vmSize, ""))},
 		K8Gb:       k8gbStatus(in),
 		Conditions: conditions(in),
+	}
+	if in.created != "" {
+		status.Created = ptr.To(in.created)
 	}
 	if in.clusterName != "" {
 		status.ClusterName = ptr.To(in.clusterName)

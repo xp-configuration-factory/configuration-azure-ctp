@@ -1,8 +1,7 @@
 package main
 
-// The status of the smallest XR before anything is observed.
+// The status of the smallest XR before anything is observed. It has no created, as the XR has no creationTimestamp.
 var firstStatus = obj{
-	"created":    "",
 	"uxp":        obj{"version": "2.2.1-up.1", "ready": false},
 	"resources":  obj{"total": 0, "synced": 0, "ready": 0, "syncedAndReady": 0},
 	"nodes":      obj{"vmSize": "Standard_D2s_v3"},

@@ -16,7 +16,7 @@ package main
 import "slices"
 
 func fullXR(parameters obj) obj {
-	return controlPlane(obj{"name": "my-xr", "namespace": fullNamespace}, merge(fullParameters, parameters))
+	return controlPlane(created("my-xr", fullNamespace, fullCreated), merge(fullParameters, parameters))
 }
 
 // settledXR is the XR once the parent zone has got the address of k8gb, which the function reads back from the status. A
@@ -336,13 +336,16 @@ var (
 
 // --- The status of the XR ---
 
-const fullNSName = "gslb-ns-eu-one-gslb-apps.example.org"
+const (
+	fullNSName  = "gslb-ns-eu-one-gslb-apps.example.org"
+	fullCreated = "2026-04-30T09:15:42Z"
+)
 
 var (
 	noDelegation = obj{"enabled": "yes", "nsName": fullNSName}
 
 	fullFirstStatus = obj{
-		"created":                        "",
+		"created":                        fullCreated,
 		"uxp":                            obj{"version": "2.3.0-up.2", "ready": false},
 		"backup":                         obj{"enabled": "yes", "containerRef": "myctpbackups/uxp-nightly"},
 		"resources":                      obj{"total": 0, "synced": 0, "ready": 0, "syncedAndReady": 0},
