@@ -15,6 +15,8 @@ import (
 const (
 	workloadIdentityLabel    = "azure.workload.identity/use"
 	workloadIdentityClientID = "azure.workload.identity/client-id"
+	// clientIDAnnotation is its field path in a service account.
+	clientIDAnnotation = "metadata.annotations[" + workloadIdentityClientID + "]"
 )
 
 // backupAccess gives UXP's controller access to the storage account of its
@@ -60,9 +62,13 @@ func (backupAccess) Build(in *input) (built, error) {
 				},
 			},
 		},
-		// These two patch what the chart of UXP installed: the first gives the
-		// controller its identity, the second labels its pods for the webhook, which
-		// also restarts them.
+		// These two patch what the chart of UXP installed. The second labels the
+		// controller's pods for the webhook, which the chart has no value for. It
+		// restarts them before the identity has a client id, so the pod that can log
+		// in comes with the id in the values of uxp-release (uxp.go). That sets the
+		// annotation of the service account too. Both stay all the same: an older
+		// version gave them Delete in their policies, and until that is gone from a
+		// control plane, leaving them out deletes what they patch.
 		keyBackupServiceAccount: patched(in, map[string]any{
 			"apiVersion": "v1",
 			"kind":       "ServiceAccount",

@@ -165,6 +165,7 @@ func settledSpec(key string) obj {
 	in(full)(&r)
 	if key == "uxp-release" {
 		withArgs(vpa, knative)(&r)
+		withBackupIdentity(&r)
 	} else if r.resourceType == releaseType {
 		withSpec("forProvider.chart.version", "1.2.3")(&r) // in place of anyValue
 	}
@@ -245,6 +246,9 @@ func withArgs(features ...feature) option {
 	return withSpec("forProvider.values.upbound.manager.args", args)
 }
 
+// withBackupIdentity is what UXP's release has once the identity of the backups reported its client id.
+var withBackupIdentity = withSpec("forProvider.values.upbound.manager.customAnnotations", identityAnnotation(fullBackupClientID))
+
 func withCapabilities(features ...feature) option {
 	capabilities := make(list, 0, len(features))
 	for _, f := range features {
@@ -262,8 +266,8 @@ func wholeFirst() list {
 	return out
 }
 
-// wholeAll expects all 55 resources in this mode, in a control plane that has these UXP features and these releases
-// deployed.
+// wholeAll expects all 55 resources in this mode, in a control plane that has the identity of the backups, these UXP
+// features and these releases deployed.
 func wholeAll(m mode, deployed []string, features ...feature) list {
 	out := make(list, 0, len(fullResources.keys))
 	for _, key := range fullResources.keys {
@@ -273,7 +277,7 @@ func wholeAll(m mode, deployed []string, features ...feature) list {
 		}
 		switch key {
 		case "uxp-release":
-			opts = append(opts, withArgs(features...))
+			opts = append(opts, withArgs(features...), withBackupIdentity)
 		case "upbound-runtime-config":
 			opts = append(opts, withCapabilities(features...))
 		}

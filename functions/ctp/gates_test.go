@@ -277,6 +277,7 @@ func TestUnknownValuesAreLeftOut(t *testing.T) {
 		"K8gbPrincipal":       {keyK8gbIPRole, []string{"principalId"}},
 		"K8gbScope":           {keyK8gbIPRole, []string{"scope"}},
 		"ClientIDOfTheBackup": {keyBackupServiceAccount, []string{"manifest", "metadata", "annotations", workloadIdentityClientID}},
+		"ClientIDInUXPValues": {keyUXPRelease, []string{"values", "upbound", "manager", "customAnnotations"}},
 	}
 
 	// All is there, but nothing is known about it.

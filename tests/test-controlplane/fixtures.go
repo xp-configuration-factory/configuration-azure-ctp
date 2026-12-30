@@ -182,6 +182,16 @@ func manifest(m obj) obj    { return forProvider(obj{"manifest": m}) }
 // uxpMetering is what every control plane sets for UXP's controller.
 var uxpMetering = obj{"podSecurityContext": obj{"fsGroup": 65532, "fsGroupChangePolicy": "OnRootMismatch"}}
 
+// uxpValues are the values of the UXP release with these for its controller.
+func uxpValues(manager obj) obj {
+	return forProvider(obj{"values": obj{"upbound": obj{"manager": manager}}})
+}
+
+// identityAnnotation makes AKS workload identity give a service account's pods this client id.
+func identityAnnotation(clientID string) obj {
+	return obj{"azure.workload.identity/client-id": clientID}
+}
+
 // composes expects the XR to compose exactly these resources.
 func composes(refs ...[]ref) obj {
 	var all []ref

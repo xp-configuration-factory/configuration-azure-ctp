@@ -108,8 +108,10 @@ func newInput(req *fnv1.RunFunctionRequest) (*input, error) {
 	in.runningVMSize = in.observedString(keyCluster, "status.aks.nodes.vmSize")
 	in.oidcIssuer = cmp.Or(in.observedString(keyCluster, "status.aks.oidcUrl"),
 		in.observedString(keyBackupFederation, "spec.forProvider.issuer"))
+	// backup-sa comes before the release, which gets a new id later.
 	in.backupClientID = cmp.Or(in.observedString(keyBackupIdentity, "status.atProvider.clientId"),
-		in.observedString(keyBackupServiceAccount, "spec.forProvider.manifest.metadata.annotations["+workloadIdentityClientID+"]"))
+		in.observedString(keyBackupServiceAccount, "spec.forProvider.manifest."+clientIDAnnotation),
+		in.releasedClientID())
 	in.backupGrant = in.lastingGrant(keyBackupRole, roleGrant{
 		principalID: in.observedString(keyBackupIdentity, "status.atProvider.principalId"),
 		scope:       in.observedString(keyBackupStorageAccount, "status.atProvider.id"),

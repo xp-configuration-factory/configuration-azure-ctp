@@ -311,7 +311,7 @@ func addBackupAccess(c *catalog) {
 		"metadata": obj{
 			"name":        "upbound-controller-manager",
 			"namespace":   "crossplane-system",
-			"annotations": obj{"azure.workload.identity/client-id": fullBackupClientID},
+			"annotations": identityAnnotation(fullBackupClientID),
 			"labels":      obj{"azure.workload.identity/use": "true"},
 		},
 	})

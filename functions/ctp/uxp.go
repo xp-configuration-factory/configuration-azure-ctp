@@ -32,6 +32,11 @@ func (uxp) Build(in *input) (built, error) {
 	if args := featureArgs(in); len(args) > 0 {
 		manager["args"] = args
 	}
+	if id := controllerClientID(in); id != "" {
+		// The chart sets these on the controller's service account and on its pod
+		// template, so the upgrade that adds the id also replaces the pod.
+		manager["customAnnotations"] = map[string]any{workloadIdentityClientID: id}
+	}
 	resources, err := toComposedResources(in, map[resource.Name]any{
 		keyUXPRelease: release(in, readyOnceDeployed(in, keyUXPRelease), &helmv1beta1.ReleaseSpecForProvider{
 			Chart:               chart("crossplane", "oci://xpkg.upbound.io/upbound", in.uxpVersion),
@@ -47,6 +52,28 @@ func (uxp) Build(in *input) (built, error) {
 		edges: []usageEdge{clusterOutlives("usage-release-aks", keyUXPRelease,
 			"UXP Helm Release must finish uninstalling before the AKS cluster is deleted")},
 	}, err
+}
+
+// controllerClientID is the client id that the chart gives UXP's controller for
+// the backups. Whenever it changes, the controller restarts.
+//
+// While the service account has another id, the release stays as it is. Helm's
+// server-side apply doesn't take over the field from backup-sa, so the upgrade
+// would fail, and provider-helm doesn't try a failed one again.
+func controllerClientID(in *input) string {
+	if !in.backup.enabled {
+		return ""
+	}
+	current := in.observedString(keyBackupServiceAccount, "status.atProvider.manifest."+clientIDAnnotation)
+	if current != "" && current != in.backupClientID {
+		return in.releasedClientID()
+	}
+	return in.backupClientID
+}
+
+// releasedClientID is the client id that uxp-release has, empty while it has none.
+func (in *input) releasedClientID() string {
+	return in.observedString(keyUXPRelease, "spec.forProvider.values.upbound.manager.customAnnotations["+workloadIdentityClientID+"]")
 }
 
 // featureArgs turn on the features of UXP once they are installed and licensed.
