@@ -363,6 +363,23 @@ backup:
   control plane, so don't add `installFrom` to one that is in use.
 - **The result** is in the new cluster: `kubectl get restores.admin.uxp.upbound.io`. The
   `ControlPlane` is Ready when the `Restore` exists, not when it has completed.
+- **What it doesn't bring back.** The schedule from `backup.schedule` leaves UXP's own `Backup`,
+  `BackupSchedule` and `Restore` objects out of its backups, because they can run again in the middle
+  of a later restore. The new control plane gets a schedule only from its own `backup.schedule`. A
+  `BackupSchedule` that you made yourself is missing after the restore: apply it again. A `Backup` that
+  you made yourself is missing too, but the restore leaves its snapshot in the old container.
+- **Other backups can still have these objects**: those from before this exclusion, and those from a
+  `Backup` or `BackupSchedule` of your own, unless it has the same list in its `spec`:
+
+  ```yaml
+  excludedResources:
+    - backups.admin.uxp.upbound.io
+    - backupschedules.admin.uxp.upbound.io
+    - restores.admin.uxp.upbound.io
+  ```
+
+  [UXP 2.2.7-up.2, 2.3.7-up.2 and 2.4.3-up.2](https://docs.upbound.io/reference/release-notes/uxp/)
+  and later leave these objects out of every backup, and skip them when restoring an older one.
 - **If it fails at first**, that can be Azure: a new role assignment can take
   [up to 10 minutes](https://learn.microsoft.com/en-us/azure/role-based-access-control/troubleshooting)
   to work, and the `Restore` can be there before that. UXP counts its retries in `status.retries`. If

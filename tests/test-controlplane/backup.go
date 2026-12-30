@@ -29,6 +29,29 @@ func backupCases() []testCase {
 			},
 		},
 
+		// UXP's own Backup, BackupSchedule and Restore objects can run again in the control plane that is restored
+		// from a backup that has them.
+		{
+			name: "with-schedule",
+			xr:   xr(obj{"backup": merge(backup["backup"].(obj), obj{"schedule": "@daily"})}),
+			expected: list{
+				expect(object("backup-schedule"), manifest(exact(obj{
+					"apiVersion": "admin.uxp.upbound.io/v1beta1",
+					"kind":       "BackupSchedule",
+					"metadata":   obj{"name": "test-cp-schedule"},
+					"spec": obj{
+						"schedule":  "@daily",
+						"configRef": obj{"name": "test-cp-backup"},
+						"excludedResources": list{
+							"backups.admin.uxp.upbound.io",
+							"backupschedules.admin.uxp.upbound.io",
+							"restores.admin.uxp.upbound.io",
+						},
+					},
+				}).(obj))),
+			},
+		},
+
 		// Azure has reported the identity: one upgrade gives its client id to the service account and replaces the pod.
 		{
 			name: "backup-identity-reported",
