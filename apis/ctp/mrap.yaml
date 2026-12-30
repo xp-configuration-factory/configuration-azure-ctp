@@ -1,0 +1,17 @@
+# The managed resource types that the ControlPlane composition creates itself.
+# Those of the Network and the AKS it composes belong to their configurations.
+# Crossplane accepts this kind in a configuration package from v2.0.3 on.
+apiVersion: apiextensions.crossplane.io/v1alpha1
+kind: ManagedResourceActivationPolicy
+metadata:
+  name: configuration-azure-ctp
+spec:
+  activate:
+  - accounts.storage.azure.m.upbound.io
+  - containers.storage.azure.m.upbound.io
+  - federatedidentitycredentials.managedidentity.azure.m.upbound.io
+  - objects.kubernetes.m.crossplane.io
+  - publicips.network.azure.m.upbound.io
+  - releases.helm.m.crossplane.io
+  - roleassignments.authorization.azure.m.upbound.io
+  - userassignedidentities.managedidentity.azure.m.upbound.io
