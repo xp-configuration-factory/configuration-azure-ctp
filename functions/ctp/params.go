@@ -66,9 +66,12 @@ type autoscalingParameters struct {
 }
 
 type backupParameters struct {
-	enabled      bool
-	containerRef string        // as the XR has it
-	location     blobContainer // containerRef, or empty when that is malformed
+	enabled bool
+	// location is that of the XR, and located whether the XR has one: it is optional.
+	// Without one, location is what newInput reads: the container that is there
+	// already, or empty.
+	location blobContainer
+	located  bool
 	// region may differ from the cluster's, so that the backups survive the loss
 	// of that one.
 	region   string
@@ -101,6 +104,9 @@ func (b backupParameters) foreignAccount() bool {
 type blobContainer struct{ account, container string }
 
 func (c blobContainer) String() string { return c.account + "/" + c.container }
+
+// named reports whether both can be names in Azure.
+func (c blobContainer) named() bool { return blobLocation.MatchString(c.String()) }
 
 // accountOf is the name of the storage account that has this resource ID.
 func accountOf(resourceID string) string { return resourceID[strings.LastIndex(resourceID, "/")+1:] }
@@ -138,12 +144,13 @@ func parseParameters(in *azurev1alpha1.ControlPlaneSpecParameters) *parameters {
 	}
 
 	b := ptr.Deref(in.Backup, azurev1alpha1.ControlPlaneSpecParametersBackup{})
+	location := parseBlobContainer(ptr.Deref(b.Location, ""))
 	p.backup = backupParameters{
-		enabled:      isYes(b.Enabled),
-		containerRef: ptr.Deref(b.Location, ""),
-		location:     parseBlobContainer(ptr.Deref(b.Location, "")),
-		region:       cmp.Or(ptr.Deref(b.BucketRegion, ""), p.location),
-		schedule:     ptr.Deref(b.Schedule, ""),
+		enabled:  isYes(b.Enabled),
+		location: location,
+		located:  location != (blobContainer{}),
+		region:   cmp.Or(ptr.Deref(b.BucketRegion, ""), p.location),
+		schedule: ptr.Deref(b.Schedule, ""),
 	}
 	if from := b.InstallFrom; from != nil {
 		p.backup.restoreFrom = parseBlobContainer(ptr.Deref(from.Location, ""))

@@ -152,7 +152,10 @@ spec:
                           container are created if missing, in the control plane's resource
                           group. managementMode Full deletes them, with the backups in them, when
                           the control plane is deleted and also when backup is switched off; the
-                          other modes never delete them.
+                          other modes never delete them. Needed when backup is enabled: without it
+                          nothing is backed up, and the condition BackupLocationMissing in
+                          status.controlplane.conditions says so. Taking it out later deletes
+                          neither the storage nor the access to it.
                         pattern: '^[a-z0-9]+/[a-z0-9-]+$'
                       bucketRegion:
                         type: string
@@ -399,7 +402,9 @@ spec:
                         description: Whether backup is enabled for this control plane.
                         type: string
                       containerRef:
-                        description: Storage account/container reference configured as the backup destination.
+                        description: >-
+                          Storage account and container that the backups go to: backup.location, or those
+                          that are there already when the location was taken out. Missing without either.
                         type: string
                       identityClientId:
                         description: Client ID of the UserAssignedIdentity created for the UXP backup controller.
@@ -507,7 +512,8 @@ spec:
                       can't be changed in place. LicenseConflict: another ControlPlane owns the
                       license Secret. RestoreSourceUnknown: backup.installFrom names another
                       storage account than backup.location, but not its resource ID, so nothing
-                      is restored.
+                      is restored. BackupLocationMissing: backup is enabled without a
+                      backup.location.
                     type: array
                     items:
                       type: object
@@ -516,7 +522,7 @@ spec:
                         type:
                           description: >-
                             What the condition is about: Ready, NodePoolVmSizeImmutable,
-                            LicenseConflict or RestoreSourceUnknown.
+                            LicenseConflict, BackupLocationMissing or RestoreSourceUnknown.
                           type: string
                         status:
                           description: >-

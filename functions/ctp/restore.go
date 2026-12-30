@@ -51,7 +51,8 @@ func (restore) Build(in *input) (built, error) {
 }
 
 // readRestore reads how far the restore of backup.installFrom is. It comes after
-// readLicense, as UXP restores only with a license.
+// readLicense, as UXP restores only with a license, and after readStorage, as the
+// backup can be in the control plane's own container.
 func (in *input) readRestore() {
 	if !in.backup.restores() {
 		return

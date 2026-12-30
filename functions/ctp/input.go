@@ -146,6 +146,7 @@ func newInput(req *fnv1.RunFunctionRequest) (*input, error) {
 	}
 	in.readLicense(&oxr.Resource.Unstructured, controlPlanes)
 	in.readK8gb(&oxr.Resource.Unstructured, controlPlanes)
+	in.readStorage()
 	in.readRestore()
 	return in, nil
 }

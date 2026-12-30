@@ -111,6 +111,7 @@ func (backupAccess) Build(in *input) (built, error) {
 	}
 	messages = slices.Concat(
 		messages,
+		gate(in, models, in.backup.located, locationSet, keyBackupRole),
 		gate(in, models, len(waitsFor) == 0, enumerate(waitsFor),
 			keyBackupIdentity, keyBackupFederation, keyBackupRole, keyBackupSourceRole, keyBackupServiceAccount, keyControllerRestart),
 		gate(in, models, in.backupGrant.complete(),

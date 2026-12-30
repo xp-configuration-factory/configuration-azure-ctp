@@ -74,6 +74,8 @@ func TestRestoreGate(t *testing.T) {
 		"Open":               {everything(), before, true},
 		"OpenForOwn":         {own, noSource, true},
 		"OpenForSibling":     {sibling, siblingConfig, true}, // another container in the own account
+		"OwnNoLocation":      {withoutLocation(own), noSource, true},
+		"SiblingNoLocation":  {withoutLocation(sibling), siblingConfig, true},
 		"NoLicenseRequested": {with(everything(), obj{"license": nil}), before.but(keyLicense, nil), true},
 		"RoleInOtherCase": {
 			everything(), before.ready(keyBackupSourceRole, roleOn(strings.Replace(sourceAccount, "resourceGroups", "resourcegroups", 1)), 2), true,

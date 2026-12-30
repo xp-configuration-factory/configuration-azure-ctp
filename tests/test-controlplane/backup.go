@@ -29,6 +29,34 @@ func backupCases() []testCase {
 			},
 		},
 
+		// The XRD doesn't ask for a location. Without one nothing is composed that needs the storage, also not once UXP
+		// runs and the identity is there, and a condition says what is missing. The rest of the backup is there.
+		{
+			name: "backup-without-location",
+			xr:   xr(obj{"backup": obj{"enabled": "yes", "schedule": "@daily"}}),
+			observed: list{
+				cluster,
+				deployedRelease("uxp"),
+				identity(reported(obj{"clientId": "client-1", "principalId": "principal-1"})),
+			},
+			expected: list{withStatus(
+				composes(
+					smallest,
+					[]ref{{identityType, "test-cp-backup-identity"}, {federationType, "test-cp-backup-federation"}},
+					objects("backup-rbac", "backup-rbac-binding", "backup-sa", "controller-restart"),
+				),
+				obj{
+					"backup": exact(obj{"enabled": "yes", "identityClientId": "client-1"}),
+					"conditions": list{
+						obj{"type": "Ready"},
+						locationMissing("Backup is on, but spec.parameters.backup.location is missing or isn't " +
+							"<storage account>/<container>, so nothing is backed up. Set it to the storage account and the " +
+							"container for the backups."),
+					},
+				},
+			)},
+		},
+
 		// UXP's own Backup, BackupSchedule and Restore objects can run again in the control plane that is restored
 		// from a backup that has them.
 		{
@@ -258,6 +286,11 @@ func backupCases() []testCase {
 			))},
 		},
 	}
+}
+
+// locationMissing is the condition of an XR whose backup is on without a usable location.
+func locationMissing(message string) obj {
+	return obj{"type": "BackupLocationMissing", "status": "True", "reason": "MissingField", "message": message}
 }
 
 // installFrom is the backup of the control plane test-cp, which restores from another one.

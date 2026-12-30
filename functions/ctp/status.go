@@ -61,7 +61,10 @@ func backupStatus(in *input) *azurev1alpha1.ControlPlaneStatusControlplaneBackup
 	if !in.backup.enabled {
 		return nil
 	}
-	s := &azurev1alpha1.ControlPlaneStatusControlplaneBackup{Enabled: ptr.To("yes"), ContainerRef: ptr.To(in.backup.containerRef)}
+	s := &azurev1alpha1.ControlPlaneStatusControlplaneBackup{Enabled: ptr.To("yes")}
+	if in.backup.location.named() {
+		s.ContainerRef = ptr.To(in.backup.location.String())
+	}
 	if in.backupClientID != "" {
 		s.IdentityClientID = ptr.To(in.backupClientID)
 	}
@@ -139,6 +142,16 @@ func conditions(in *input) *[]azurev1alpha1.ControlPlaneStatusControlplaneCondit
 	if in.licenseHolder != "" {
 		add("LicenseConflict", "True", "DuplicateSecret", fmt.Sprintf(
 			"License secret is already claimed by ControlPlane '%s'. Each ControlPlane must use a unique license secret.", in.licenseHolder))
+	}
+	if in.backup.enabled && !in.backup.located {
+		message := "Backup is on, but spec.parameters.backup.location is missing or isn't <storage account>/<container>"
+		if there := in.backup.location; there.named() {
+			message += fmt.Sprintf(". What is composed of the backup stays and uses %s, but a part that is missing isn't composed. "+
+				"Set the location to %s to keep this storage.", there, there)
+		} else {
+			message += ", so nothing is backed up. Set it to the storage account and the container for the backups."
+		}
+		add("BackupLocationMissing", "True", "MissingField", message)
 	}
 	if in.restoreSourceUnknown() {
 		account := in.backup.restoreFrom.account

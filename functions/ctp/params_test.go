@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/crossplane/function-sdk-go/resource"
 )
 
 // What isn't <storage account>/<container> is as good as none.
@@ -29,19 +31,13 @@ func TestParseBlobContainer(t *testing.T) {
 	}
 }
 
-// A location that is no container still reaches the status as it is.
-func TestMalformedBackupLocation(t *testing.T) {
-	rsp := run(t, with(everything(), obj{"backup": obj{
-		"enabled": "yes", "location": "myctpbackups", "installFrom": obj{"location": "oldbackups", "name": "b1"},
-	}}), options{observed: settled()})
-	if got := status(rsp, "backup", "containerRef"); got != "myctpbackups" {
-		t.Errorf("status: want myctpbackups, got %v", got)
-	}
-	if got := annotation(rsp, keyBackupStorageAccount, externalNameAnnotation); got != "" {
-		t.Errorf("external name of the storage account: want an empty one, got %v", got)
-	}
-	if at(rsp, keyBackupRestore, "kind") != nil {
-		t.Error("a backup without a container is restored")
+// There is nothing to restore from a location that is no container.
+func TestMalformedRestoreLocation(t *testing.T) {
+	rsp := run(t, installingFrom(obj{"location": "oldbackups", "name": "b1"}), options{observed: settled()})
+	for _, key := range []resource.Name{keyBackupRestore, keyBackupSourceConfig, keyBackupSourceRole} {
+		if isComposed(rsp, key) {
+			t.Errorf("%s is composed", key)
+		}
 	}
 }
 

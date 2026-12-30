@@ -1,8 +1,8 @@
 package main
 
 // The control plane with every add-on on, in the states it goes through: with nothing observed, with every gate open
-// and settled, in each managementMode, settled with one gate closed again, and with everything switched off. What it
-// composes is in fullresources.go.
+// and settled, in each managementMode, settled with one gate closed again, without the location of the backup, and with
+// everything switched off. What it composes is in fullresources.go.
 //
 // The XR's name, its id and its namespace differ, and so does every parameter from its default and from every other
 // one. The names of the composed resources come from the id, the storage account's from backup.location, and their
@@ -429,6 +429,25 @@ func statusEmpty(name, key string, status obj) testCase {
 	return gateClosed(name, key, conditions(isReady, isSynced), "True", status)
 }
 
+// locationTakenOut has everything there, and an XR whose backup is still on but no longer says where, nor in which
+// region. The storage, what uses it and UXP's access to it stay as they are: in mode Full the backups would go with it.
+func locationTakenOut() testCase {
+	return testCase{
+		name: "full-backup-location-taken-out",
+		xr: less(less(settledXR(nil), "spec.parameters.backup.location"),
+			"spec.parameters.backup.bucketRegion"),
+		observed: settled(),
+		expected: append(list{
+			composesFull(fullResources.keys, "True", merge(settledStatus, obj{
+				"conditions": append(slices.Clone(settledStatus["conditions"].(list)), locationMissing(
+					"Backup is on, but spec.parameters.backup.location is missing or isn't <storage account>/<container>. "+
+						"What is composed of the backup stays and uses myctpbackups/uxp-nightly, but a part that is missing "+
+						"isn't composed. Set the location to myctpbackups/uxp-nightly to keep this storage.")),
+			})),
+		}, wholeAll(full, fullResources.keys, releasesMarkedReady, vpa, knative)...),
+	}
+}
+
 // switchedOff has everything there, and an XR that asks for none of the add-ons any more, nor for a license. What was
 // theirs goes.
 func switchedOff() testCase {
@@ -537,6 +556,7 @@ func fullCases() []testCase {
 		statusEmpty("full-backup-identity-without-status", "backup-identity", settledStatus),
 		statusEmpty("full-storage-account-without-status", "backup-storage-account", settledStatus),
 
+		locationTakenOut(),
 		switchedOff(),
 	}
 }

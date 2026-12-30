@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+
 	"k8s.io/utils/ptr"
 
 	"github.com/crossplane/function-sdk-go/resource"
@@ -12,8 +14,8 @@ import (
 const backupAPI = "admin.uxp.upbound.io/v1beta1"
 
 // backup is the storage account and the container for UXP's backups, and their
-// configuration in the cluster. The Objects aren't gated: they fail until UXP has
-// installed its CRDs, and provider-kubernetes tries again.
+// configuration in the cluster. The Objects don't wait for UXP: they fail until it
+// has installed its CRDs, and provider-kubernetes tries again.
 type backup struct{ noValidate }
 
 func (backup) Build(in *input) (built, error) {
@@ -46,20 +48,60 @@ func (backup) Build(in *input) (built, error) {
 			},
 		})
 	}
+	messages := gate(in, models, in.backup.located, locationSet,
+		keyBackupStorageAccount, keyBackupContainer, keyBackupConfig, keyBackupSchedule)
 	resources, err := toComposedResources(in, models)
-	return built{
-		resources: resources,
-		edges: []usageEdge{
-			{
-				Key: "usage-backup-storage-network", Of: keyNetwork, By: keyBackupStorageAccount,
-				Reason: "Backup StorageAccount must be deleted before the network's resource group",
-			},
-			{
-				Key: "usage-backup-container-storage", Of: keyBackupStorageAccount, By: keyBackupContainer,
-				Reason: "Backup Container must be deleted before its StorageAccount",
-			},
-		},
-	}, err
+	return built{resources: resources, edges: backupStorageEdges(models), messages: messages}, err
+}
+
+// locationSet is what a gate waits for that backup.location opens.
+const locationSet = "backup.location names a storage account and a container"
+
+// backupStorageEdges order the deletion of what is composed of the storage. Without
+// a location there may be no name for the rest.
+func backupStorageEdges(models map[resource.Name]any) []usageEdge {
+	if models[keyBackupStorageAccount] == nil {
+		return nil
+	}
+	edges := []usageEdge{{
+		Key: "usage-backup-storage-network", Of: keyNetwork, By: keyBackupStorageAccount,
+		Reason: "Backup StorageAccount must be deleted before the network's resource group",
+	}}
+	if models[keyBackupContainer] != nil {
+		edges = append(edges, usageEdge{
+			Key: "usage-backup-container-storage", Of: keyBackupStorageAccount, By: keyBackupContainer,
+			Reason: "Backup Container must be deleted before its StorageAccount",
+		})
+	}
+	return edges
+}
+
+// readStorage finds the storage of a backup that has no location, or no longer. What
+// is there of the backup stays, and needs its names and the region of the storage
+// account.
+//
+// Both have an external name. Earlier versions left it empty when they had no
+// location either, and such a resource goes by its own name.
+func (in *input) readStorage() {
+	if in.backup.located {
+		return
+	}
+	const config = "spec.forProvider.manifest.spec.objectStorage"
+	in.backup.location = blobContainer{
+		account: cmp.Or(
+			in.observedString(keyBackupStorageAccount, "metadata.annotations["+externalNameAnnotation+"]"),
+			in.observedString(keyBackupStorageAccount, "metadata.name"),
+			in.observedString(keyBackupContainer, "spec.forProvider.storageAccountNameRef.name"),
+			in.observedString(keyBackupConfig, config+".config.storage_account"),
+			accountOf(in.observedString(keyBackupRole, "spec.forProvider.scope")),
+		),
+		container: cmp.Or(
+			in.observedString(keyBackupContainer, "metadata.annotations["+externalNameAnnotation+"]"),
+			in.observedString(keyBackupConfig, config+".bucket"),
+			in.observedString(keyBackupContainer, "metadata.name"),
+		),
+	}
+	in.backup.region = cmp.Or(in.observedString(keyBackupStorageAccount, "spec.forProvider.location"), in.backup.region)
 }
 
 func backupConfigName(in *input) string { return in.id + "-backup" }
