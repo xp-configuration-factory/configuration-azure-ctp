@@ -1,13 +1,12 @@
 # ControlPlane composition tests
 
-Renders `apis/ctp/composition.yaml` against ControlPlane XR fixtures and asserts the
-composed resources. `test/__main__.py` wraps each case in a CompositionTest and prints the
-`items` array. Run with `up test run tests/test-controlplane`.
+Renders `apis/ctp/composition.yaml` for one ControlPlane per case and asserts what it composes. The program prints the
+cases as CompositionTests in an `items` array. Run them with `up test run tests/test-controlplane`.
 
-- `test/_cases.py`: one entry per add-on alone, per branch and per rule about sharing a
-  license; `basic` is the smallest XR, whole. What a case pins is in the comment above it.
-- `test/_full.py`: the XR with every add-on on, in each `managementMode` and with each gate
-  closed. Its `RESOURCES` has each of the 53 composed resources in full, so a new or changed
-  resource is changed there.
-- `test/_exact.py`: helpers for expectations that also fail on a surplus key or resource.
-- `test/_case.py`: helpers for the XR, for what is observed and for the case itself.
+- `main.go` turns a case into a CompositionTest, `fixtures.go` has what the cases share.
+- `basic.go` starts with `basic`, the smallest XR, whole. `backup.go`, `addons.go`, `argocd.go`, `k8gb.go` and
+  `license.go` have one case per add-on alone, per branch and per rule about sharing a license. What a case pins is in
+  the comment above it.
+- `full.go` has the XR with every add-on on, in each `managementMode` and with each gate closed. `fullresources.go` has
+  each of the 53 resources it composes in full, so a new or changed resource is changed there.
+- `exact.go` has the helpers for expectations that also fail on a surplus key or resource.

@@ -1,0 +1,80 @@
+package main
+
+import "slices"
+
+// k8gbPeer is a ControlPlane with k8gb on for the zone of the XR, as the function finds it among all ControlPlanes. k8gb
+// has what differs.
+func k8gbPeer(name, id, location string, k8gb obj) obj {
+	return controlPlane(obj{"name": name, "namespace": "default"}, obj{
+		"id":       id,
+		"location": location,
+		"k8gb":     merge(obj{"enabled": "yes", "dnsZone": "gslb.example.com"}, k8gb),
+	})
+}
+
+func k8gbCases() []testCase {
+	var (
+		k8gbOn = obj{"k8gb": obj{"enabled": "yes", "dnsZone": "gslb.example.com", "parentZone": "example.com"}}
+
+		publicIP = ref{publicIPType, "test-cp-k8gb-ip"}
+		ipRole   = ref{roleAssignmentType, "test-cp-k8gb-ip-role"}
+		// Without the release, which waits for the role.
+		k8gb = slices.Concat(
+			envoyGateway,
+			[]ref{publicIP, object("k8gb-coredns")},
+			usages("k8gb-aks", "k8gb-coredns-aks", "k8gb-ip-release"),
+		)
+
+		// There is no glue in it.
+		noDelegation = obj{"k8gb": exact(obj{
+			"enabled": "yes",
+			"nsName":  "gslb-ns-azure-eastus-test-cp-gslb.example.com",
+		})}
+	)
+	return []testCase{
+		// k8gb's release waits until the cluster's identity has its role on the address: the role is there, but not in
+		// effect.
+		{
+			name: "k8gb-role-not-ready",
+			xr:   xr(k8gbOn),
+			observed: list{
+				observed("aks", aks, obj{"aks": obj{"identityPrincipalId": "principal"}}),
+				observed("k8gb-ip", publicIP, obj{"atProvider": obj{
+					"ipAddress": "20.1.2.3",
+					"id": "/subscriptions/x/resourceGroups/test-cp-rg/providers/Microsoft.Network/" +
+						"publicIPAddresses/test-cp-k8gb-ip",
+				}}),
+				observed("k8gb-ip-role", ipRole, conditions(notReady, isSynced)),
+			},
+			expected: list{
+				withStatus(composes(smallest, k8gb, []ref{ipRole}, usages("k8gb-ip-role-release")), noDelegation),
+			},
+		},
+
+		// Peers on the same dnsZone come from all ControlPlanes. A peer's geo tag derives from its id (not its XR name)
+		// unless it names one. The XR itself is never its own peer, nor is one with its id or its tag. The tags are sorted,
+		// each once. Neither the address nor the load balancer is there yet, so no glue is published.
+		{
+			name: "k8gb-peers",
+			xr:   xr(k8gbOn),
+			extra: list{
+				k8gbPeer("test-xr", "test-cp", "eastus", nil),
+				k8gbPeer("peer-xr", "peer-cp", "westeurope", nil),
+				k8gbPeer("tagged-xr", "tagged-cp", "eastasia", obj{"clusterGeoTag": "asia-one"}),
+				k8gbPeer("same-tag-as-that-xr", "same-tag-as-that-cp", "eastasia", obj{"clusterGeoTag": "asia-one"}),
+				k8gbPeer("same-tag-xr", "same-tag-cp", "westeurope", obj{"clusterGeoTag": "azure-eastus-test-cp"}),
+				k8gbPeer("same-id-xr", "test-cp", "westeurope", nil),
+				k8gbPeer("other-zone-xr", "other-zone-cp", "westeurope", obj{"dnsZone": "other.example.com"}),
+				k8gbPeer("switched-off-xr", "switched-off-cp", "westeurope", obj{"enabled": "no"}),
+			},
+			observed: list{deployedRelease("k8gb")},
+			expected: list{
+				withStatus(composes(smallest, k8gb, []ref{release("k8gb")}), noDelegation),
+				expect(release("k8gb"), forProvider(obj{"values": obj{"k8gb": obj{
+					"clusterGeoTag":          "azure-eastus-test-cp",
+					"extGslbClustersGeoTags": "asia-one,azure-westeurope-peer-cp",
+				}}})),
+			},
+		},
+	}
+}
