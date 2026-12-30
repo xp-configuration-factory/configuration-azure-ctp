@@ -1,6 +1,6 @@
 package main
 
-// Everything that the XR with every add-on on composes: 53 resources, each written out whole with its name, annotations
+// Everything that the XR with every add-on on composes: 55 resources, each written out whole with its name, annotations
 // and spec. The cases that render it are in full.go.
 
 import (
@@ -182,8 +182,8 @@ func composeFull() *catalog {
 	addK8gb(c)
 	addArgoCD(c)
 	addUsages(c)
-	if len(c.keys) != 53 {
-		panic(fmt.Sprintf("%d resources, not 53", len(c.keys)))
+	if len(c.keys) != 55 {
+		panic(fmt.Sprintf("%d resources, not 55", len(c.keys)))
 	}
 	return c
 }
@@ -544,6 +544,11 @@ func addUsages(c *catalog) {
 		"Envoy Gateway envoy-proxy-config Object must be removed before the AKS cluster is deleted")
 	c.usage("usage-gateway-class-aks", "aks", "gateway-class",
 		"Envoy Gateway gateway-class Object must be removed before the AKS cluster is deleted")
+	// Its controller cleans up the GatewayClass and what it made for the Gateway.
+	c.usage("usage-envoy-gateway-gateway-class", "envoy-gateway-release", "gateway-class",
+		"Envoy Gateway must outlive its gateway-class Object so it can finalize it")
+	c.usage("usage-envoy-gateway-argocd-gateway", "envoy-gateway-release", "argocd-gateway",
+		"Envoy Gateway must outlive the argocd-gateway Object so it can remove the proxy and the load balancer of the Gateway")
 	c.usage("usage-k8gb-aks", "aks", "k8gb-release",
 		"k8gb Release must finish uninstalling before the AKS cluster is deleted")
 	c.usage("usage-k8gb-coredns-aks", "aks", "k8gb-coredns-observe",

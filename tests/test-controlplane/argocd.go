@@ -19,7 +19,7 @@ func argoCDCases() []testCase {
 					objects("envoy-proxy-config", "gateway-class", "argocd-gateway", "argocd-httproute", "argocd-issuer",
 						"argocd-cert", "argocd-app"),
 					usages("argocd-aks", "argocd-issuer-aks", "argocd-cert-aks", "argocd-gateway-aks",
-						"argocd-httproute-aks", "argocd-app-aks"),
+						"argocd-httproute-aks", "argocd-app-aks", "envoy-gateway-argocd-gateway"),
 				),
 				expect(object("argocd-gateway"), manifest(obj{"spec": obj{"listeners": list{obj{"hostname": ""}}}})),
 				expect(object("argocd-httproute"), manifest(obj{"spec": obj{"hostnames": list{""}}})),

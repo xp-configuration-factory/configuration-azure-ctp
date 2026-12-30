@@ -112,7 +112,7 @@ var (
 
 	// envoyGateway comes with Argo CD and with k8gb.
 	envoyGateway = append([]ref{release("envoy-gateway")},
-		usages("envoy-gateway-aks", "envoy-proxy-config-aks", "gateway-class-aks")...)
+		usages("envoy-gateway-aks", "envoy-proxy-config-aks", "gateway-class-aks", "envoy-gateway-gateway-class")...)
 )
 
 func release(name string) ref { return ref{releaseType, "test-cp-" + name} }

@@ -262,7 +262,7 @@ func wholeFirst() list {
 	return out
 }
 
-// wholeAll expects all 53 resources in this mode, in a control plane that has these UXP features and these releases
+// wholeAll expects all 55 resources in this mode, in a control plane that has these UXP features and these releases
 // deployed.
 func wholeAll(m mode, deployed []string, features ...feature) list {
 	out := make(list, 0, len(fullResources.keys))
@@ -356,7 +356,7 @@ var (
 			"identityClientId": fullBackupClientID,
 			"lastBackupTime":   "2026-05-04T04:00:00Z",
 		},
-		"resources": obj{"total": 53, "synced": 53, "ready": 53, "syncedAndReady": 53},
+		"resources": obj{"total": 55, "synced": 55, "ready": 55, "syncedAndReady": 55},
 		"k8gb": obj{
 			"enabled":         "yes",
 			"nsName":          fullNSName,
@@ -374,8 +374,8 @@ var (
 	})
 	// Settled, but for one resource.
 	oneNotReady = merge(settledStatus, obj{
-		"resources":  obj{"total": 53, "synced": 53, "ready": 52, "syncedAndReady": 52},
-		"conditions": list{waiting(52, 53)},
+		"resources":  obj{"total": 55, "synced": 55, "ready": 54, "syncedAndReady": 54},
+		"conditions": list{waiting(54, 55)},
 	})
 )
 
@@ -478,7 +478,7 @@ func fullCases() []testCase {
 			observed: unsettled(),
 			expected: append(list{
 				composesFull(fullResources.keys, "False", merge(settledStatus, obj{
-					"resources": obj{"total": 50, "synced": 50, "ready": 50, "syncedAndReady": 50},
+					"resources": obj{"total": 52, "synced": 52, "ready": 52, "syncedAndReady": 52},
 					"k8gb":      merge(noDelegation, obj{"coreDNSEndpoint": "lb.example.org"}),
 				})),
 			}, wholeAll(observeOnly, releasesMarkedReady, vpa, knative)...),
