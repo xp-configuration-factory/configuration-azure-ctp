@@ -74,7 +74,6 @@ spec:
                           type: string
                     required:
                     - count
-                    - vmSize
                   network:
                     type: object
                     description: >-
