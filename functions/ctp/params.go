@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/utils/ptr"
@@ -185,6 +186,15 @@ func (p *parameters) managementPolicies() []string {
 		return policies
 	}
 	return modePolicies[modeFull]
+}
+
+// policiesWithoutDelete are those of the managementMode, but for Delete.
+func (p *parameters) policiesWithoutDelete() []string {
+	policies := p.managementPolicies()
+	if slices.Contains(policies, "*") {
+		return modePolicies[modeProvision]
+	}
+	return slices.DeleteFunc(slices.Clone(policies), func(action string) bool { return action == "Delete" })
 }
 
 // needsGateway reports whether an add-on that needs Envoy Gateway is on.

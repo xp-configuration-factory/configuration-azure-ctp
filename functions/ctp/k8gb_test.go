@@ -1,26 +1,40 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 )
 
-// The role needs two values that Azure assigns. Its Usage names it, so it comes and
-// goes with it.
+// The role needs two values that Azure assigns, and one that is there keeps its
+// own. Its Usage names it, so it comes and goes with it.
 func TestK8gbRoleWaitsForItsValues(t *testing.T) {
 	granted := obj{
 		"principalId": "cluster-principal", "principalType": "ServicePrincipal", "skipServicePrincipalAadCheck": true,
 		"roleDefinitionName": "Network Contributor", "scope": resourceGroup,
 	}
+	noID := obj{"atProvider": obj{"ipAddress": "203.0.113.7"}}
+	first, there := settled().but(keyK8gbIPRole, nil), installed(t)
 	cases := map[string]struct {
 		observed observations
 		want     any
 	}{
-		"Both":        {settled(), granted},
-		"NoPrincipal": {settled().but(keyCluster, obj{}), nil},
-		"NoID":        {settled().but(keyK8gbIP, obj{"atProvider": obj{"ipAddress": "203.0.113.7"}}), nil},
-		"NotCreated":  {settled().but(keyK8gbIP, nil), nil},
+		"Both":        {first, granted},
+		"NoPrincipal": {first.but(keyCluster, obj{}), nil},
+		"NoID":        {first.but(keyK8gbIP, noID), nil},
+		"NotCreated":  {first.but(keyK8gbIP, nil), nil},
+
+		"InstalledNoPrincipal": {there.but(keyCluster, obj{}), granted},
+		"InstalledNoID":        {there.but(keyK8gbIP, noID), granted},
+		"InstalledNeither":     {there.but(keyCluster, obj{}).but(keyK8gbIP, nil), granted},
+		"InstalledNewPrincipal": {
+			there.but(keyCluster, obj{"aks": obj{"identityPrincipalId": "new"}}), with(granted, obj{"principalId": "new"}),
+		},
+		"InstalledNewGroup": {
+			there.but(keyK8gbIP, obj{"atProvider": obj{"id": "/subscriptions/s/resourceGroups/new/providers/x"}}),
+			with(granted, obj{"scope": "/subscriptions/s/resourceGroups/new"}),
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -84,6 +98,50 @@ func TestK8gbDelegation(t *testing.T) {
 			got := status(run(t, everything(), options{observed: tc.observed}), "k8gb")
 			if diff := cmp.Diff(any(tc.want), got); diff != "" {
 				t.Errorf("status (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// Once the parent zone has got the address, it stays until the user switches k8gb
+// off or something says that CoreDNS doesn't answer on it any more.
+func TestK8gbDelegationStays(t *testing.T) {
+	serves := func(ip string) obj {
+		return obj{"atProvider": obj{"manifest": obj{"status": obj{"loadBalancer": obj{"ingress": []any{obj{"ip": ip}}}}}}}
+	}
+	reserved := func(ip string) obj { return obj{"atProvider": obj{"ipAddress": ip}} }
+	there := installed(t)
+	cases := map[string]struct {
+		observed observations
+		want     any
+	}{
+		"AddressSilent":       {there.but(keyK8gbIP, obj{}), "203.0.113.7"},
+		"AddressGone":         {there.but(keyK8gbIP, nil), "203.0.113.7"},
+		"ReleaseFailed":       {there.but(keyK8gbRelease, failed), "203.0.113.7"},
+		"ReleaseGone":         {there.but(keyK8gbRelease, nil), "203.0.113.7"},
+		"ServiceSilent":       {there.but(keyK8gbCoreDNS, obj{}), "203.0.113.7"},
+		"ServiceGone":         {there.but(keyK8gbCoreDNS, nil), "203.0.113.7"},
+		"OnlyTheRelease":      {there.but(keyK8gbIP, obj{}).but(keyK8gbCoreDNS, obj{}), "203.0.113.7"},
+		"ServedElsewhere":     {there.but(keyK8gbCoreDNS, serves("198.51.100.1")), nil},
+		"ServedElsewhereLost": {there.but(keyK8gbCoreDNS, serves("198.51.100.1")).but(keyK8gbIP, obj{}), nil},
+		"AnotherReserved":     {there.but(keyK8gbIP, reserved("198.51.100.1")), nil},
+		"AnotherServed": {
+			there.but(keyK8gbIP, reserved("198.51.100.1")).but(keyK8gbCoreDNS, serves("198.51.100.1")), "198.51.100.1",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			rsp := run(t, nil, options{xr: published(t, everything()), observed: tc.observed})
+			var glue any
+			if tc.want != nil {
+				glue = []any{tc.want}
+			}
+			if diff := cmp.Diff(glue, status(rsp, "k8gb", "glueAddresses")); diff != "" {
+				t.Errorf("glueAddresses (-want +got):\n%s", diff)
+			}
+			record, _ := status(rsp, "k8gb", "delegationRecord").(string)
+			if address, _ := tc.want.(string); (record == "") != (address == "") || !strings.HasSuffix(record, address) {
+				t.Errorf("delegationRecord: want one with %v, got %q", tc.want, record)
 			}
 		})
 	}

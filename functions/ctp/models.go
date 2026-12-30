@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+
 	"k8s.io/utils/ptr"
 
 	"github.com/crossplane/function-sdk-go/resource"
@@ -61,6 +63,14 @@ func object(in *input, manifest map[string]any) *kubernetesv1alpha1.Object {
 	}
 }
 
+// patched is an object that a Helm release installed, of which the manifest has
+// only what is added. Its Object never deletes it.
+func patched(in *input, manifest map[string]any) *kubernetesv1alpha1.Object {
+	o := object(in, manifest)
+	o.Spec.ManagementPolicies = policyItems[kubernetesv1alpha1.ObjectSpecManagementPoliciesItem](in.policiesWithoutDelete())
+	return o
+}
+
 // A configRef is the providerConfigRef of a model.
 type configRef interface {
 	~struct {
@@ -89,25 +99,36 @@ func inNetworkResourceGroup(in *input) *map[string]string {
 // it has no references that the provider would resolve.
 type roleGrant struct{ principalID, scope string }
 
-// newRoleGrant is nil when one of the two is missing.
-func newRoleGrant(principalID, scope string) *roleGrant {
-	if principalID == "" || scope == "" {
-		return nil
+func (g roleGrant) complete() bool { return g.principalID != "" && g.scope != "" }
+
+// lastingGrant fills in what is missing in reported from the RoleAssignment key, if
+// that is there. With another principal or scope it would be another one.
+func (in *input) lastingGrant(key resource.Name, reported roleGrant) roleGrant {
+	return roleGrant{
+		principalID: cmp.Or(reported.principalID, in.observedString(key, "spec.forProvider.principalId")),
+		scope:       cmp.Or(reported.scope, in.observedString(key, "spec.forProvider.scope")),
 	}
-	return &roleGrant{principalID: principalID, scope: scope}
 }
 
-func roleAssignment(in *input, role string, grant *roleGrant) *authorizationv1beta1.RoleAssignment {
+func roleAssignment(in *input, role string, grant roleGrant) *authorizationv1beta1.RoleAssignment {
 	return &authorizationv1beta1.RoleAssignment{
 		Spec: &authorizationv1beta1.RoleAssignmentSpec{
 			ProviderConfigRef: azureProviderConfig[authorizationv1beta1.RoleAssignmentSpecProviderConfigRef](in),
 			ForProvider: &authorizationv1beta1.RoleAssignmentSpecForProvider{
-				PrincipalID:        ptr.To(grant.principalID),
+				PrincipalID:        known(grant.principalID),
 				RoleDefinitionName: ptr.To(role),
-				Scope:              ptr.To(grant.scope),
+				Scope:              known(grant.scope),
 			},
 		},
 	}
+}
+
+// known leaves a value out while it is empty.
+func known(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 // policyItems converts management policies to a model's enum type.

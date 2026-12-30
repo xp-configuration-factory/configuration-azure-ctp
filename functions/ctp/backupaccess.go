@@ -1,7 +1,7 @@
 package main
 
 import (
-	"strings"
+	"slices"
 
 	"k8s.io/utils/ptr"
 
@@ -26,11 +26,6 @@ func (backupAccess) Build(in *input) (built, error) {
 	if !in.backup.enabled {
 		return built{}, nil
 	}
-	restores := in.backup.restoreFrom != blobContainer{} && in.backup.restoreName != ""
-	if !in.deployed[keyUXPRelease] || in.oidcIssuer == "" {
-		return built{messages: []string{backupAccessWaits(in, restores)}}, nil
-	}
-
 	serviceAccountAnnotations := map[string]any{}
 	if in.backupClientID != "" {
 		serviceAccountAnnotations[workloadIdentityClientID] = in.backupClientID
@@ -60,7 +55,7 @@ func (backupAccess) Build(in *input) (built, error) {
 						Name: ptr.To(in.objectName(keyBackupIdentity)),
 					},
 					Audience: &[]string{"api://AzureADTokenExchange"},
-					Issuer:   ptr.To(in.oidcIssuer),
+					Issuer:   known(in.oidcIssuer),
 					Subject:  ptr.To("system:serviceaccount:" + uxpNamespace + ":" + uxpController),
 				},
 			},
@@ -68,7 +63,7 @@ func (backupAccess) Build(in *input) (built, error) {
 		// These two patch what the chart of UXP installed: the first gives the
 		// controller its identity, the second labels its pods for the webhook, which
 		// also restarts them.
-		keyBackupServiceAccount: object(in, map[string]any{
+		keyBackupServiceAccount: patched(in, map[string]any{
 			"apiVersion": "v1",
 			"kind":       "ServiceAccount",
 			"metadata": map[string]any{
@@ -78,7 +73,7 @@ func (backupAccess) Build(in *input) (built, error) {
 				"labels":      map[string]any{workloadIdentityLabel: "true"},
 			},
 		}),
-		keyControllerRestart: object(in, map[string]any{
+		keyControllerRestart: patched(in, map[string]any{
 			"apiVersion": "apps/v1",
 			"kind":       "Deployment",
 			"metadata": map[string]any{
@@ -93,14 +88,9 @@ func (backupAccess) Build(in *input) (built, error) {
 				},
 			},
 		}),
+		keyBackupRole: roleAssignment(in, "Storage Blob Data Contributor", in.backupGrant),
 	}
-	var messages []string
-	if in.backupGrant != nil {
-		models[keyBackupRole] = roleAssignment(in, "Storage Blob Data Contributor", in.backupGrant)
-	} else {
-		messages = append(messages, "backup-role: composed once backup-identity reports its principal id and backup-storage-account its id")
-	}
-	if restores {
+	if in.backup.restoreFrom != (blobContainer{}) && in.backup.restoreName != "" {
 		models[keyBackupRestore] = object(in, map[string]any{
 			"apiVersion": backupAPI,
 			"kind":       "Restore",
@@ -114,25 +104,20 @@ func (backupAccess) Build(in *input) (built, error) {
 			},
 		})
 	}
-	resources, err := toComposedResources(in, models)
-	return built{resources: resources, messages: messages}, err
-}
 
-// backupAccessWaits is the message while UXP or the cluster's issuer is missing.
-func backupAccessWaits(in *input, restores bool) string {
-	waiting := []string{
-		string(keyBackupIdentity), string(keyBackupFederation), string(keyBackupRole),
-		string(keyBackupServiceAccount), string(keyControllerRestart),
-	}
-	if restores {
-		waiting = append(waiting, string(keyBackupRestore))
-	}
-	var reasons []string
+	var waitsFor []string
 	if !in.deployed[keyUXPRelease] {
-		reasons = append(reasons, "uxp-release is deployed")
+		waitsFor = append(waitsFor, deployment(keyUXPRelease))
 	}
 	if in.oidcIssuer == "" {
-		reasons = append(reasons, "aks reports its OIDC issuer")
+		waitsFor = append(waitsFor, "aks reports its OIDC issuer")
 	}
-	return strings.Join(waiting, ", ") + ": composed once " + strings.Join(reasons, " and ")
+	messages := slices.Concat(
+		gate(in, models, len(waitsFor) == 0, enumerate(waitsFor),
+			keyBackupIdentity, keyBackupFederation, keyBackupRole, keyBackupServiceAccount, keyControllerRestart, keyBackupRestore),
+		gate(in, models, in.backupGrant.complete(),
+			"backup-identity reports its principal id and backup-storage-account its id", keyBackupRole),
+	)
+	resources, err := toComposedResources(in, models)
+	return built{resources: resources, messages: messages}, err
 }

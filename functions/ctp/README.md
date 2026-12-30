@@ -28,9 +28,16 @@ A component depends only on the input, never on another component, so the order 
   the live resource and creates a new one. The storage account's name is the one in `spec.parameters.backup.location`.
 - A managed resource gets the policies of `managementMode`, unless it sets its own. In the mode `Full` the storage account and its
   container can be deleted, with the backups in them, so leaving them out of the composition deletes the backups.
+- A resource that waits for something goes through `gate` (`compose.go`), which holds back only its first creation. One that is
+  there stays when the gate closes again, because Crossplane deletes what the function leaves out. What it needs from a status
+  that is gone, it takes from its own observed spec. Only the user's switch removes it.
+- An `Object` that patches what a Helm release installed is `patched` (`models.go`): without `Delete` in its policies, or it would
+  delete that when it goes.
 - A `RoleAssignment` has no references. It waits until the ids that it needs are in the status of other resources (`roleGrant` in
   `models.go`).
-- `status.controlplane.license` is also an input: the other `ControlPlane`s read it to decide whose license a Secret is.
+- Two values of the status are also inputs. The other `ControlPlane`s read `status.controlplane.license` to decide whose license a
+  Secret is. The `ControlPlane` itself reads `status.controlplane.k8gb.glueAddresses`, so that the address it gave the parent zone
+  stays there.
 - Nothing may change from one run to the next while nothing else does. Crossplane runs the function again when a composed resource
   changes, so a timestamp would keep it running for ever.
 

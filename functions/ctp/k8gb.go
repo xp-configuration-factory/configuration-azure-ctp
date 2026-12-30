@@ -25,7 +25,7 @@ const (
 )
 
 // readK8gb reads the state of k8gb and of the other clusters that serve its zone.
-func (in *input) readK8gb(controlPlanes []*unstructured.Unstructured) {
+func (in *input) readK8gb(xr *unstructured.Unstructured, controlPlanes []*unstructured.Unstructured) {
 	if !in.k8gb.enabled {
 		return
 	}
@@ -33,17 +33,35 @@ func (in *input) readK8gb(controlPlanes []*unstructured.Unstructured) {
 
 	// What is before /providers/ in the id of the address is its resource group.
 	resourceGroup, _, _ := strings.Cut(in.observedString(keyK8gbIP, "status.atProvider.id"), "/providers/")
-	in.k8gbGrant = newRoleGrant(in.observedString(keyCluster, "status.aks.identityPrincipalId"), resourceGroup)
-	in.k8gbInstallable = in.ready[keyK8gbIPRole] || in.exists(keyK8gbRelease)
+	in.k8gbGrant = in.lastingGrant(keyK8gbIPRole, roleGrant{
+		principalID: in.observedString(keyCluster, "status.aks.identityPrincipalId"),
+		scope:       resourceGroup,
+	})
 
 	const ingress = "status.atProvider.manifest.status.loadBalancer.ingress[0]"
 	in.coreDNSEndpoint = in.observedString(keyK8gbCoreDNS, ingress+".ip")
 	if in.coreDNSEndpoint == "" {
 		in.coreDNSEndpoint = in.observedString(keyK8gbCoreDNS, ingress+".hostname")
 	}
-	if address := in.observedString(keyK8gbIP, "status.atProvider.ipAddress"); in.deployed[keyK8gbRelease] && in.coreDNSEndpoint == address {
-		in.k8gbGlueAddress = address
+	// What this function gave the parent zone before, see statusOf.
+	in.k8gbGlueAddress = in.glueAddress(stringAt(xr.Object, "status.controlplane.k8gb.glueAddresses[0]"))
+}
+
+// glueAddress is the reserved address once CoreDNS is deployed and its load balancer
+// has it. The published one stays after that, also while a release that failed or a
+// status that is gone leaves open whether it is still served. Only another address,
+// reserved or on the load balancer, says that it isn't.
+func (in *input) glueAddress(published string) string {
+	reserved := in.observedString(keyK8gbIP, "status.atProvider.ipAddress")
+	if reserved != "" && in.coreDNSEndpoint == reserved && in.deployed[keyK8gbRelease] {
+		return reserved
 	}
+	for _, address := range []string{reserved, in.coreDNSEndpoint} {
+		if address != "" && address != published {
+			return ""
+		}
+	}
+	return published
 }
 
 // k8gbPeerGeoTags are the sorted geo tags of the other ControlPlanes that serve
@@ -85,8 +103,17 @@ func (k8gb) Build(in *input) (built, error) {
 	observer.Spec.ManagementPolicies = policyItems[kubernetesv1alpha1.ObjectSpecManagementPoliciesItem]([]string{"Observe"})
 	models := map[resource.Name]any{
 		keyK8gbIP:      k8gbIP(in),
+		keyK8gbIPRole:  k8gbIPRole(in),
+		keyK8gbRelease: k8gbRelease(in),
 		keyK8gbCoreDNS: observer,
 	}
+	messages := slices.Concat(
+		gate(in, models, in.k8gbGrant.complete(), "aks reports the principal id of its identity and k8gb-ip its id", keyK8gbIPRole),
+		// A Service that is there before the cluster may use the address makes AKS fail
+		// and wait for minutes before it tries again. CoreDNS crashes until k8gb sees
+		// the address of the load balancer, and the installation runs out of time.
+		gate(in, models, in.ready[keyK8gbIPRole], "k8gb-ip-role is ready", keyK8gbRelease),
+	)
 	edges := []usageEdge{
 		clusterOutlives("usage-k8gb-aks", keyK8gbRelease,
 			"k8gb Release must finish uninstalling before the AKS cluster is deleted"),
@@ -98,24 +125,12 @@ func (k8gb) Build(in *input) (built, error) {
 		},
 	}
 
-	var messages []string
-	if in.k8gbGrant != nil {
-		models[keyK8gbIPRole] = k8gbIPRole(in)
+	if _, ok := models[keyK8gbIPRole]; ok {
 		// AKS lists the addresses also when it deletes a load balancer.
 		edges = append(edges, usageEdge{
 			Key: "usage-k8gb-ip-role-release", Of: keyK8gbIPRole, By: keyK8gbRelease,
 			Reason: "CoreDNS Public IP RoleAssignment must be released only after the k8gb Release (and its LB) is gone",
 		})
-	} else {
-		messages = append(messages, "k8gb-ip-role: composed once aks reports the principal id of its identity and k8gb-ip its id")
-	}
-	// A Service that is there before the cluster may use the address makes AKS fail
-	// and wait for minutes before it tries again. CoreDNS crashes until k8gb sees
-	// the address of the load balancer, and the installation runs out of time.
-	if in.k8gbInstallable {
-		models[keyK8gbRelease] = k8gbRelease(in)
-	} else {
-		messages = append(messages, "k8gb-release: composed once k8gb-ip-role is ready")
 	}
 	resources, err := toComposedResources(in, models)
 	return built{resources: resources, messages: messages, edges: edges}, err

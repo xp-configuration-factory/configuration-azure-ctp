@@ -1,7 +1,8 @@
 package main
 
 // The control plane with every add-on on, in the states it goes through: with nothing observed, with every gate open
-// and settled, in each managementMode, and settled with one gate closed. What it composes is in fullresources.go.
+// and settled, in each managementMode, settled with one gate closed again, and with everything switched off. What it
+// composes is in fullresources.go.
 //
 // The XR's name, its id and its namespace differ, and so does every parameter from its default and from every other
 // one. The names of the composed resources come from the id, the storage account's from backup.location, and their
@@ -16,6 +17,13 @@ import "slices"
 
 func fullXR(parameters obj) obj {
 	return controlPlane(obj{"name": "my-xr", "namespace": fullNamespace}, merge(fullParameters, parameters))
+}
+
+// settledXR is the XR once the parent zone has got the address of k8gb, which the function reads back from the status. A
+// render keeps every key of that status, unlike Crossplane, so only the delegationRecord proves that the function still
+// has the address, and a case without it takes fullXR.
+func settledXR(parameters obj) obj {
+	return withStatus(fullXR(parameters), obj{"k8gb": obj{"glueAddresses": list{"203.0.113.10"}}})
 }
 
 // --- The management policies of each managementMode ---
@@ -50,6 +58,13 @@ var (
 		observeOnly: {"Observe"},
 		deprovision: {"Create", "Observe"},
 	}
+	// Both patch what UXP's chart installed, so no mode deletes it.
+	patchPolicies = map[mode]list{
+		full:        policies[provision],
+		provision:   policies[provision],
+		observeOnly: policies[observeOnly],
+		deprovision: {"Create", "Observe"},
+	}
 	// The CoreDNS Service is the chart's; it is only read.
 	readOnly = map[mode]list{
 		full:        {"Observe"},
@@ -62,6 +77,8 @@ var (
 		"backup-storage-account":   storagePolicies,
 		"backup-container":         storagePolicies,
 		"knative-operator-release": operatorPolicies,
+		"backup-sa":                patchPolicies,
+		"controller-restart":       patchPolicies,
 		"k8gb-coredns-observe":     readOnly,
 	}
 )
@@ -126,20 +143,32 @@ func readBack(key string, c ...any) obj {
 	return fullObserved(key, status)
 }
 
-// settled is everything there, synced and ready.
+// settled is everything there, with the spec that the function gave it, synced and ready.
 func settled() list { return settledExcept("", nil) }
 
 // settledExcept is settled, but for the resource changed: it has this status instead.
 func settledExcept(changed string, status obj) list {
 	out := make(list, 0, len(fullResources.keys))
 	for _, key := range fullResources.keys {
+		r := readBack(key, isReady, isSynced)
 		if key == changed {
-			out = append(out, fullObserved(key, status))
-			continue
+			r = fullObserved(key, status)
 		}
-		out = append(out, readBack(key, isReady, isSynced))
+		out = append(out, merge(r, obj{"spec": settledSpec(key)}))
 	}
 	return out
+}
+
+// settledSpec is the spec that the function gave the resource.
+func settledSpec(key string) obj {
+	r := fullResources.get(key)
+	in(full)(&r)
+	if key == "uxp-release" {
+		withArgs(vpa, knative)(&r)
+	} else if r.resourceType == releaseType {
+		withSpec("forProvider.chart.version", "1.2.3")(&r) // in place of anyValue
+	}
+	return r.spec
 }
 
 // gatesOpen is what opens the gates, each with the conditions it has. The rest isn't observed, so that the names in
@@ -271,7 +300,7 @@ func composesFull(keys []string, ready string, controlPlane obj) obj {
 	}
 }
 
-// What waits for a release, the license or a value in a status.
+// What waits for its first creation: for a release, the license or a value in a status.
 var (
 	behindUXP = []string{
 		"backup-identity", "backup-federation", "backup-role", "backup-sa", "controller-restart", "backup-restore",
@@ -352,27 +381,56 @@ var (
 
 // --- The cases ---
 
-// releaseFailed is settled, then the release key fails: it is no longer marked as ready, and what waits for it drops
-// out of the render, which deletes it.
-func releaseFailed(name, key string, behind []string, status obj, resources ...any) testCase {
+// gateClosed is settled, then the resource key has this status instead. Crossplane deletes what drops out of the render,
+// so nothing may: every resource stays, as it is. Only a release that isn't deployed is no longer marked as ready.
+func gateClosed(name, key string, reported obj, ready string, status obj) testCase {
+	marked := releasesMarkedReady
+	if fullResources.get(key).resourceType == releaseType {
+		marked = slices.DeleteFunc(slices.Clone(marked), func(release string) bool { return release == key })
+	}
 	return testCase{
-		name: name,
-		xr:   fullXR(nil),
-		observed: settledExcept(key, merge(
-			obj{"atProvider": obj{"state": "failed"}},
-			conditions(notReady, isSynced),
-		)),
-		expected: append(list{composesFull(fullResources.without(behind...), "False", status)}, resources...),
+		name:     name,
+		xr:       settledXR(nil),
+		observed: settledExcept(key, reported),
+		expected: append(list{composesFull(fullResources.keys, ready, status)}, wholeAll(full, marked, vpa, knative)...),
 	}
 }
 
-// statusEmpty is settled, but the resource key reports nothing besides being synced and ready.
-func statusEmpty(name, key string, behind []string, status obj, resources ...any) testCase {
+// releaseFailed closes the gate of a release.
+func releaseFailed(name, key string, status obj) testCase {
+	return gateClosed(name, key, merge(obj{"atProvider": obj{"state": "failed"}}, conditions(notReady, isSynced)), "False", status)
+}
+
+// notReadyAnyMore closes the gate of a resource that has to be ready, or whose object in the cluster has to be.
+func notReadyAnyMore(name, key string) testCase {
+	return gateClosed(name, key, conditions(notReady, isSynced), "False", oneNotReady)
+}
+
+// statusEmpty closes the gates of a resource that reports nothing any more besides being synced and ready.
+func statusEmpty(name, key string, status obj) testCase {
+	return gateClosed(name, key, conditions(isReady, isSynced), "True", status)
+}
+
+// switchedOff has everything there, and an XR that asks for none of the add-ons any more, nor for a license. What was
+// theirs goes.
+func switchedOff() testCase {
+	off := obj{"enabled": "no"}
 	return testCase{
-		name:     name,
-		xr:       fullXR(nil),
-		observed: settledExcept(key, conditions(isReady, isSynced)),
-		expected: append(list{composesFull(fullResources.without(behind...), "True", status)}, resources...),
+		name: "full-switched-off",
+		xr: less(fullXR(obj{
+			"backup": off, "providerVerticalPodAutoscaling": off, "knative": off, "k8gb": off, "argocd": off,
+		}), "spec.parameters.license"),
+		observed: settled(),
+		expected: list{
+			composesFull([]string{
+				"network", "aks", "uxp-release", "certmanager-release", "usage-aks-network", "usage-release-aks",
+			}, "True", merge(less(less(settledStatus, "backup"), "license"), obj{
+				"providerVerticalPodAutoscaling": off,
+				"knative":                        off,
+				"k8gb":                           off,
+			})),
+			wholeFull("uxp-release", markedReady),
+		},
 	}
 }
 
@@ -405,15 +463,15 @@ func fullCases() []testCase {
 		// All is there: every resource once more, and the status.
 		{
 			name:     "full-settled",
-			xr:       fullXR(nil),
+			xr:       settledXR(nil),
 			observed: settled(),
 			expected: append(list{
 				composesFull(fullResources.keys, "True", settledStatus),
 			}, wholeAll(full, releasesMarkedReady, vpa, knative)...),
 		},
 
-		// The other two modes. k8gb's release waits for its role, but one that is there stays. The parent zone gets no
-		// address that the load balancer doesn't have.
+		// The other two modes. k8gb's release waits for its role, but one that is there stays, and so does what UXP uses.
+		// The parent zone gets no address that the load balancer doesn't have.
 		{
 			name:     "full-observe-only",
 			xr:       fullXR(obj{"managementMode": "ObserveOnly"}),
@@ -423,62 +481,36 @@ func fullCases() []testCase {
 					"resources": obj{"total": 50, "synced": 50, "ready": 50, "syncedAndReady": 50},
 					"k8gb":      merge(noDelegation, obj{"coreDNSEndpoint": "lb.example.org"}),
 				})),
-			}, wholeAll(observeOnly, releasesMarkedReady, vpa)...),
+			}, wholeAll(observeOnly, releasesMarkedReady, vpa, knative)...),
 		},
 		{
 			name:     "full-deprovision",
-			xr:       fullXR(obj{"managementMode": "Deprovision"}),
+			xr:       settledXR(obj{"managementMode": "Deprovision"}),
 			observed: settled(),
 			expected: append(list{
 				composesFull(fullResources.keys, "True", settledStatus),
 			}, wholeAll(deprovision, releasesMarkedReady, vpa, knative)...),
 		},
 
-		// What closes a gate. UXP's arguments and capabilities go one by one with the features.
-		releaseFailed("full-uxp-failed", "uxp-release", behindUXP,
-			set(oneNotReady, "uxp.ready", false),
-			wholeFull("uxp-release", withArgs(vpa, knative))),
-		releaseFailed("full-envoy-gateway-failed", "envoy-gateway-release", behindEnvoyGateway, oneNotReady,
-			wholeFull("envoy-gateway-release")),
-		releaseFailed("full-cert-manager-failed", "certmanager-release", behindCertManager, oneNotReady,
-			wholeFull("certmanager-release"),
-			wholeFull("uxp-release", markedReady, withArgs(vpa)),
-			wholeFull("upbound-runtime-config", withCapabilities(vpa))),
-		releaseFailed("full-knative-operator-failed", "knative-operator-release", behindKnativeOperator, oneNotReady,
-			wholeFull("knative-operator-release"),
-			wholeFull("uxp-release", markedReady, withArgs(vpa)),
-			wholeFull("upbound-runtime-config", withCapabilities(vpa))),
-		releaseFailed("full-vpa-failed", "vpa-release", nil, oneNotReady,
-			wholeFull("vpa-release"),
-			wholeFull("uxp-release", markedReady, withArgs(knative)),
-			wholeFull("upbound-runtime-config", withCapabilities(knative))),
-		releaseFailed("full-argocd-failed", "argocd-release", behindArgoCD, oneNotReady,
-			wholeFull("argocd-release")),
-		// The parent zone loses its delegation.
-		releaseFailed("full-k8gb-failed", "k8gb-release", nil,
-			less(less(oneNotReady, "k8gb.glueAddresses"), "k8gb.delegationRecord"),
-			wholeFull("k8gb-release")),
-		// UXP loses the arguments of the licensed features, but its configuration keeps them.
-		{
-			name:     "full-license-not-ready",
-			xr:       fullXR(nil),
-			observed: settledExcept("uxp-license", conditions(notReady, isSynced)),
-			expected: list{
-				composesFull(fullResources.without(behindLicense...), "False", oneNotReady),
-				wholeFull("uxp-release", markedReady),
-				wholeFull("upbound-runtime-config"),
-			},
-		},
+		// What closes a gate.
+		releaseFailed("full-uxp-failed", "uxp-release", set(oneNotReady, "uxp.ready", false)),
+		releaseFailed("full-envoy-gateway-failed", "envoy-gateway-release", oneNotReady),
+		releaseFailed("full-cert-manager-failed", "certmanager-release", oneNotReady),
+		releaseFailed("full-knative-operator-failed", "knative-operator-release", oneNotReady),
+		releaseFailed("full-vpa-failed", "vpa-release", oneNotReady),
+		releaseFailed("full-argocd-failed", "argocd-release", oneNotReady),
+		releaseFailed("full-k8gb-failed", "k8gb-release", oneNotReady),
+		notReadyAnyMore("full-license-not-ready", "uxp-license"),
+		notReadyAnyMore("full-knative-not-serving", "knative-serving-cr"),
+		notReadyAnyMore("full-k8gb-role-not-ready", "k8gb-ip-role"),
 
-		// The rest is ready, only a status is empty.
-		statusEmpty("full-aks-without-status", "aks", behindAKS,
-			less(less(settledStatus, "clusterName"), "nodes.currentVmSize")),
-		statusEmpty("full-k8gb-ip-without-status", "k8gb-ip", behindPublicIP,
-			less(less(settledStatus, "k8gb.glueAddresses"), "k8gb.delegationRecord")),
-		statusEmpty("full-backup-identity-without-status", "backup-identity", []string{"backup-role"},
-			less(settledStatus, "backup.identityClientId"),
-			wholeFull("backup-sa", withSpec("forProvider.manifest.metadata.annotations", obj{}))),
-		statusEmpty("full-storage-account-without-status", "backup-storage-account", []string{"backup-role"},
-			settledStatus),
+		// The rest is ready, only a status is empty. What a resource needs from it, it keeps from its own spec, and the
+		// parent zone keeps its delegation.
+		statusEmpty("full-aks-without-status", "aks", less(less(settledStatus, "clusterName"), "nodes.currentVmSize")),
+		statusEmpty("full-k8gb-ip-without-status", "k8gb-ip", settledStatus),
+		statusEmpty("full-backup-identity-without-status", "backup-identity", settledStatus),
+		statusEmpty("full-storage-account-without-status", "backup-storage-account", settledStatus),
+
+		switchedOff(),
 	}
 }

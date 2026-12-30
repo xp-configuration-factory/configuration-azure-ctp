@@ -2,8 +2,6 @@ package main
 
 import (
 	"cmp"
-	"fmt"
-	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -36,14 +34,19 @@ type input struct {
 	// What the AKS reports, each empty until it does.
 	clusterName   string
 	runningVMSize string
-	oidcIssuer    string // of the tokens of the cluster's service accounts
 
+	// The next three become part of resources, which keep them: while nothing reports
+	// one any more, it is what the observed resource has.
+
+	// oidcIssuer is that of the tokens of the cluster's service accounts, empty until
+	// the AKS reports it.
+	oidcIssuer string
 	// backupClientID is what the identity of the backups reports, empty until it
 	// does.
 	backupClientID string
-	// backupGrant lets that identity use the storage account. It is nil until both
-	// have reported their ids.
-	backupGrant *roleGrant
+	// backupGrant lets that identity use the storage account. It is complete once
+	// both have reported their ids.
+	backupGrant roleGrant
 
 	// Knative Serving can be installed once cert-manager and the operator, which
 	// bring its CRDs, are deployed.
@@ -61,13 +64,12 @@ type input struct {
 
 	k8gbPeerGeoTags string // comma-separated
 	// k8gbGrant lets the cluster's identity use the reserved IP address of k8gb's
-	// CoreDNS. It is nil until both have reported their ids.
-	k8gbGrant *roleGrant
-	// k8gbInstallable is whether the release of k8gb can be there: once the
-	// cluster may use the address, and from then on.
-	k8gbInstallable bool
+	// CoreDNS. It is complete once both have reported their ids, and lasts like
+	// backupGrant.
+	k8gbGrant       roleGrant
 	coreDNSEndpoint string
 	// k8gbGlueAddress is the reserved address, empty until CoreDNS answers on it.
+	// From then on it stays until something says that CoreDNS no longer does.
 	k8gbGlueAddress string
 
 	lookups map[string]*fnv1.ResourceSelector
@@ -104,12 +106,14 @@ func newInput(req *fnv1.RunFunctionRequest) (*input, error) {
 	}
 	in.clusterName = in.observedString(keyCluster, "status.aks.clusterName")
 	in.runningVMSize = in.observedString(keyCluster, "status.aks.nodes.vmSize")
-	in.oidcIssuer = in.observedString(keyCluster, "status.aks.oidcUrl")
-	in.backupClientID = in.observedString(keyBackupIdentity, "status.atProvider.clientId")
-	in.backupGrant = newRoleGrant(
-		in.observedString(keyBackupIdentity, "status.atProvider.principalId"),
-		in.observedString(keyBackupStorageAccount, "status.atProvider.id"),
-	)
+	in.oidcIssuer = cmp.Or(in.observedString(keyCluster, "status.aks.oidcUrl"),
+		in.observedString(keyBackupFederation, "spec.forProvider.issuer"))
+	in.backupClientID = cmp.Or(in.observedString(keyBackupIdentity, "status.atProvider.clientId"),
+		in.observedString(keyBackupServiceAccount, "spec.forProvider.manifest.metadata.annotations["+workloadIdentityClientID+"]"))
+	in.backupGrant = in.lastingGrant(keyBackupRole, roleGrant{
+		principalID: in.observedString(keyBackupIdentity, "status.atProvider.principalId"),
+		scope:       in.observedString(keyBackupStorageAccount, "status.atProvider.id"),
+	})
 	in.knativeInstallable = in.deployed[keyCertManagerRelease] && in.deployed[keyKnativeOperatorRelease]
 	in.knativeServes = in.knativeInstallable && in.exists(keyKnativeServing) &&
 		hasTrueCondition(observed[keyKnativeServing].Resource.Object, "status.atProvider.manifest.status.conditions", "Ready")
@@ -128,7 +132,7 @@ func newInput(req *fnv1.RunFunctionRequest) (*input, error) {
 		controlPlanes = append(controlPlanes, r.Resource)
 	}
 	in.readLicense(&oxr.Resource.Unstructured, controlPlanes)
-	in.readK8gb(controlPlanes)
+	in.readK8gb(&oxr.Resource.Unstructured, controlPlanes)
 	return in, nil
 }
 
@@ -157,6 +161,15 @@ func (in *input) observedString(name resource.Name, path string) string {
 	return stringAt(in.observed[name].Resource.Object, path)
 }
 
+// observedStrings is nil when the resource or the list isn't there.
+func (in *input) observedStrings(name resource.Name, path string) []string {
+	if !in.exists(name) {
+		return nil
+	}
+	list, _ := fieldpath.Pave(in.observed[name].Resource.Object).GetStringArray(path)
+	return list
+}
+
 // stringAt is empty when the field isn't there.
 func stringAt(object map[string]any, path string) string {
 	s, _ := fieldpath.Pave(object).GetString(path)
@@ -172,17 +185,4 @@ func hasTrueCondition(object map[string]any, path, conditionType string) bool {
 		}
 	}
 	return false
-}
-
-// waitsForDeployment is the message of a gate that a Release opens.
-func waitsForDeployment(what string, releases ...resource.Name) string {
-	var names []string
-	for _, r := range releases {
-		names = append(names, string(r))
-	}
-	verb := "is"
-	if len(names) > 1 {
-		verb = "are"
-	}
-	return fmt.Sprintf("%s: composed once %s %s deployed", what, strings.Join(names, " and "), verb)
 }

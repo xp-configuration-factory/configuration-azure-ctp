@@ -7,18 +7,31 @@ import (
 )
 
 // The role needs two values that Azure assigns, and the provider can't look them
-// up. Without one of them there is no role.
+// up. Without one of them there is no role, but one that is there keeps its own:
+// with another it would be another role.
 func TestBackupRoleWaitsForItsValues(t *testing.T) {
-	account := resourceGroup + "/providers/Microsoft.Storage/storageAccounts/myctpbackups"
-	granted := obj{"principalId": "backup-principal", "scope": account, "roleDefinitionName": "Storage Blob Data Contributor"}
+	const accounts = resourceGroup + "/providers/Microsoft.Storage/storageAccounts/"
+	granted := obj{"principalId": "backup-principal", "scope": accounts + "myctpbackups", "roleDefinitionName": "Storage Blob Data Contributor"}
+	noPrincipal, noAccount := obj{"atProvider": obj{"clientId": "backup-client"}}, obj{}
+	first, there := settled().but(keyBackupRole, nil), installed(t)
 	cases := map[string]struct {
 		observed observations
 		want     any
 	}{
-		"Both":        {settled(), granted},
-		"NoPrincipal": {settled().but(keyBackupIdentity, obj{"atProvider": obj{"clientId": "backup-client"}}), nil},
-		"NoAccount":   {settled().but(keyBackupStorageAccount, obj{}), nil},
-		"NotCreated":  {settled().but(keyBackupIdentity, nil).but(keyBackupStorageAccount, nil), nil},
+		"Both":        {first, granted},
+		"NoPrincipal": {first.but(keyBackupIdentity, noPrincipal), nil},
+		"NoAccount":   {first.but(keyBackupStorageAccount, noAccount), nil},
+		"NotCreated":  {first.but(keyBackupIdentity, nil).but(keyBackupStorageAccount, nil), nil},
+
+		"InstalledNoPrincipal": {there.but(keyBackupIdentity, noPrincipal), granted},
+		"InstalledNoAccount":   {there.but(keyBackupStorageAccount, noAccount), granted},
+		"InstalledNeither":     {there.but(keyBackupIdentity, nil).but(keyBackupStorageAccount, nil), granted},
+		"InstalledNewPrincipal": {
+			there.but(keyBackupIdentity, obj{"atProvider": obj{"principalId": "new"}}), with(granted, obj{"principalId": "new"}),
+		},
+		"InstalledNewAccount": {
+			there.but(keyBackupStorageAccount, obj{"atProvider": obj{"id": accounts + "new"}}), with(granted, obj{"scope": accounts + "new"}),
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -30,8 +43,8 @@ func TestBackupRoleWaitsForItsValues(t *testing.T) {
 	}
 }
 
-// The service account is patched before the identity has a client id, and gets it
-// as soon as there is one.
+// The service account is patched before the identity has a client id, gets it as
+// soon as there is one, and keeps it.
 func TestBackupServiceAccountNamesTheIdentity(t *testing.T) {
 	cases := map[string]struct {
 		observed    observations
@@ -40,6 +53,8 @@ func TestBackupServiceAccountNamesTheIdentity(t *testing.T) {
 	}{
 		"Reported": {settled(), obj{"azure.workload.identity/client-id": "backup-client"}, "backup-client"},
 		"NotYet":   {settled().but(keyBackupIdentity, obj{}), obj{}, nil},
+		"Lost":     {installed(t).but(keyBackupIdentity, obj{}), obj{"azure.workload.identity/client-id": "backup-client"}, "backup-client"},
+		"New":      {installed(t).but(keyBackupIdentity, obj{"atProvider": obj{"clientId": "new"}}), obj{"azure.workload.identity/client-id": "new"}, "new"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -72,5 +87,26 @@ func TestBackupStorage(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("storage of the BackupConfig and of the Restore (-want +got):\n%s", diff)
+	}
+}
+
+// The issuer is the cluster's, also when it changes. The credential keeps its own
+// only while the cluster reports none.
+func TestBackupFederationIssuer(t *testing.T) {
+	cases := map[string]struct {
+		cluster obj
+		want    any
+	}{
+		"Reported": {reports(keyCluster), "https://issuer.example.org/"},
+		"Lost":     {obj{}, "https://issuer.example.org/"},
+		"New":      {obj{"aks": obj{"oidcUrl": "https://new.example.org/"}}, "https://new.example.org/"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			rsp := run(t, everything(), options{observed: installed(t).but(keyCluster, tc.cluster)})
+			if got := at(rsp, keyBackupFederation, "spec", "forProvider", "issuer"); got != tc.want {
+				t.Errorf("issuer: want %v, got %v", tc.want, got)
+			}
+		})
 	}
 }
