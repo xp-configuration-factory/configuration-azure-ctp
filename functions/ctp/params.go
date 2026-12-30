@@ -1,0 +1,191 @@
+package main
+
+import (
+	"cmp"
+	"regexp"
+	"strings"
+
+	"k8s.io/utils/ptr"
+
+	azurev1alpha1 "dev.upbound.io/models/io/upbound/platform/azure/v1alpha1"
+)
+
+// The values of spec.parameters.managementMode that a rule looks at.
+const (
+	modeProvision   = "Provision"
+	modeObserveOnly = "ObserveOnly"
+	modeDeprovision = "Deprovision"
+	modeFull        = "Full"
+)
+
+// modePolicies are the management policies of a managementMode. Provision and
+// ObserveOnly never include Delete, so the control plane stays when its XR is
+// removed. Deprovision is the signal to tear it down: it imports and deletes,
+// but has no Update and no LateInitialize, because a drifted or broken cluster
+// must not have changes pushed to it on the way out.
+var modePolicies = map[string][]string{
+	modeProvision:   {"Observe", "Create", "Update", "LateInitialize"},
+	modeObserveOnly: {"Observe"},
+	modeFull:        {"*"},
+	modeDeprovision: {"Create", "Delete", "Observe"},
+}
+
+// parameters are the XR's spec.parameters, defaulted.
+type parameters struct {
+	id                 string
+	location           string // a region
+	providerConfigName string // of the Azure resources
+	managementMode     string
+
+	addressRange, subnetRange string
+
+	kubernetesVersion string
+	nodeCount         int
+	vmSize            *string
+	availabilityZones []string
+
+	uxpVersion string
+	backup     backupParameters
+	license    *secretRef // nil: no license is asked for
+	vpa        feature
+	knative    feature
+	k8gb       k8gbParameters
+	argoCD     argoCDParameters
+}
+
+// feature is an add-on. The status reports one that is mentioned, also when it
+// is off.
+type feature struct{ mentioned, enabled bool }
+
+type backupParameters struct {
+	enabled      bool
+	containerRef string        // as the XR has it
+	location     blobContainer // containerRef, or empty when that is malformed
+	// region may differ from the cluster's, so that the backups survive the loss
+	// of that one.
+	region   string
+	schedule string
+
+	// Both are empty when nothing is to be restored.
+	restoreFrom blobContainer
+	restoreName string
+}
+
+// blobContainer is a container in a storage account.
+type blobContainer struct{ account, container string }
+
+type k8gbParameters struct {
+	feature
+	dnsZone, parentZone string
+	// geoTag is unique per control plane.
+	geoTag string
+}
+
+type argoCDParameters struct {
+	enabled       bool
+	hostname, url string
+}
+
+// secretRef names a Secret of the management cluster.
+type secretRef struct{ name, namespace string }
+
+func parseParameters(in *azurev1alpha1.ControlPlaneSpecParameters) *parameters {
+	nodes := ptr.Deref(in.Nodes, azurev1alpha1.ControlPlaneSpecParametersNodes{})
+	network := ptr.Deref(in.Network, azurev1alpha1.ControlPlaneSpecParametersNetwork{})
+	p := &parameters{
+		id:                 ptr.Deref(in.ID, ""),
+		location:           ptr.Deref(in.Location, ""),
+		providerConfigName: ptr.Deref(in.ProviderConfigName, "default"),
+		managementMode:     string(ptr.Deref(in.ManagementMode, modeFull)),
+		addressRange:       ptr.Deref(network.AddressRange, "10.224.0.0/16"),
+		subnetRange:        ptr.Deref(network.GeneralSubnetRange, "10.224.0.0/24"),
+		kubernetesVersion:  string(ptr.Deref(in.Version, "1.34")),
+		nodeCount:          ptr.Deref(nodes.Count, 2),
+		vmSize:             nodes.VMSize,
+		availabilityZones:  ptr.Deref(nodes.AvailabilityZones, nil),
+		uxpVersion:         ptr.Deref(ptr.Deref(in.Uxp, azurev1alpha1.ControlPlaneSpecParametersUxp{}).Version, "2.2.1-up.1"),
+	}
+
+	b := ptr.Deref(in.Backup, azurev1alpha1.ControlPlaneSpecParametersBackup{})
+	p.backup = backupParameters{
+		enabled:      isYes(b.Enabled),
+		containerRef: ptr.Deref(b.Location, ""),
+		location:     parseBlobContainer(ptr.Deref(b.Location, "")),
+		region:       cmp.Or(ptr.Deref(b.BucketRegion, ""), p.location),
+		schedule:     ptr.Deref(b.Schedule, ""),
+	}
+	if from := b.InstallFrom; from != nil {
+		p.backup.restoreFrom = parseBlobContainer(ptr.Deref(from.Location, ""))
+		p.backup.restoreName = ptr.Deref(from.Name, "")
+	}
+
+	if in.License != nil && in.License.SecretRef != nil {
+		p.license = &secretRef{
+			name:      ptr.Deref(in.License.SecretRef.Name, ""),
+			namespace: ptr.Deref(in.License.SecretRef.Namespace, defaultNamespace),
+		}
+	}
+	if v := in.ProviderVerticalPodAutoscaling; isSet(v) {
+		p.vpa = feature{mentioned: true, enabled: isYes(v.Enabled)}
+	}
+	if k := in.Knative; isSet(k) {
+		p.knative = feature{mentioned: true, enabled: isYes(k.Enabled)}
+	}
+	if k := in.K8Gb; isSet(k) {
+		p.k8gb = k8gbParameters{
+			feature:    feature{mentioned: true, enabled: isYes(k.Enabled)},
+			dnsZone:    ptr.Deref(k.DNSZone, ""),
+			parentZone: ptr.Deref(k.ParentZone, ""),
+			geoTag:     k8gbGeoTag(ptr.Deref(k.ClusterGeoTag, ""), p.location, p.id),
+		}
+	}
+	if a := in.Argocd; a != nil {
+		p.argoCD = argoCDParameters{enabled: isYes(a.Enabled), hostname: ptr.Deref(a.Hostname, ""), url: ptr.Deref(a.URL, "")}
+	}
+	return p
+}
+
+// isSet reports whether an object has any field: an empty one says nothing.
+func isSet[T comparable](v *T) bool {
+	var empty T
+	return v != nil && *v != empty
+}
+
+func isYes[T ~string](v *T) bool { return v != nil && *v == "yes" }
+
+func yesOrNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+var blobLocation = regexp.MustCompile(`^([a-z0-9]+)/([a-z0-9-]+)$`)
+
+// parseBlobContainer reads <storage account>/<container>. It is empty when the
+// location isn't that.
+func parseBlobContainer(location string) blobContainer {
+	if m := blobLocation.FindStringSubmatch(location); m != nil {
+		return blobContainer{account: m[1], container: m[2]}
+	}
+	return blobContainer{}
+}
+
+// k8gbGeoTag defaults to the location and the id: the location alone would be
+// the same for two control planes in it.
+func k8gbGeoTag(explicit, location, id string) string {
+	if explicit != "" {
+		return explicit
+	}
+	return strings.Join([]string{"azure", location, id}, "-")
+}
+
+func (p *parameters) managementPolicies() []string {
+	if policies, ok := modePolicies[p.managementMode]; ok {
+		return policies
+	}
+	return modePolicies[modeFull]
+}
+
+// needsGateway reports whether an add-on that needs Envoy Gateway is on.
+func (p *parameters) needsGateway() bool { return p.k8gb.enabled || p.argoCD.enabled }
