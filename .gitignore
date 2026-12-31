@@ -221,5 +221,8 @@ __marimo__/
 _output/
 .up/
 
+# The service principal's credentials, as the README's az command writes them
+sp.json
+
 # The function's binary, as go build writes it
 functions/ctp/ctp

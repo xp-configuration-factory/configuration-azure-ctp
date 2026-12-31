@@ -56,7 +56,7 @@ spec:
   maintainer: Upbound <support@upbound.io>
   readme: |
     This configuration creates Azure AKS clusters configured as Upbound control planes with optional
-    UXP backup configuration using Azure Workload Identity. Implemented with a Python composition
+    UXP backup configuration using Azure Workload Identity. Implemented with a Go composition
     function. Mirrors the structure of configuration-aws-ctp for AWS EKS.
   repository: xpkg.upbound.io/upbound/configuration-azure-ctp
   source: github.com/upbound/configuration-azure-ctp
