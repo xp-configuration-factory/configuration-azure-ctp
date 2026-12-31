@@ -380,10 +380,6 @@ func TestLocationSetBeforeStorage(t *testing.T) {
 	taken[keyBackupContainer]["spec"] = obj{"forProvider": obj{"storageAccountName": "myctpbackups"}}
 	resolved := taken.but(keyBackupContainer, obj{})
 	resolved[keyBackupContainer]["spec"] = obj{"forProvider": obj{"storageAccountName": "newbackups"}}
-	// Both exist, but not together: the provider can't take the container to the storage
-	// account.
-	apart := taken.but(keyBackupContainer, containerIn("myctpbackups", "new")).
-		but(keyBackupStorageAccount, obj{"atProvider": obj{"id": strings.Replace(ownAccount, "myctpbackups", "newbackups", 1)}})
 	nameless := taken.named(keyBackupStorageAccount, "").named(keyBackupContainer, "")
 	nameless[keyBackupStorageAccount]["metadata"].(obj)["name"] = generated
 	nameless[keyBackupContainer]["spec"] = obj{"forProvider": obj{"storageAccountNameRef": obj{"name": ""}}}
@@ -395,7 +391,6 @@ func TestLocationSetBeforeStorage(t *testing.T) {
 	}{
 		"NameTaken":    {taken, "myctpbackups", obj{"resolve": "Always"}},
 		"NameResolved": {resolved, "myctpbackups", nil},
-		"Apart":        {apart, "myctpbackups", nil},
 		"Nameless":     {nameless, generated, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -413,6 +408,66 @@ func TestLocationSetBeforeStorage(t *testing.T) {
 				t.Errorf("no storage is in use, but the condition says: %q", m)
 			}
 		})
+	}
+}
+
+// An earlier version renamed the storage when the location changed, and the provider
+// has restarted since: the Account is for a new storage account, and the Container is
+// still in the one before, with the backups. That one is in use, whatever the XR says
+// now, and so is the role for it. Putting its location back clears the condition.
+func TestContainerInOtherAccount(t *testing.T) {
+	newAccount := strings.Replace(ownAccount, "myctpbackups", "newbackups", 1)
+	parameters := backingUp(everything(), obj{"schedule": "@hourly"})
+	there := composedBy(t, parameters).named(keyBackupStorageAccount, "newbackups").
+		but(keyBackupStorageAccount, obj{"atProvider": obj{"id": newAccount}})
+	// Only its spec has the new storage account: Azure can't change a role.
+	there[keyBackupRole]["spec"] = obj{"forProvider": obj{"principalId": "backup-principal", "scope": newAccount}}
+
+	for state, observed := range map[string]observations{
+		"AllThere":      there,
+		"NoRole":        there.but(keyBackupRole, nil),
+		"AccountSilent": there.but(keyBackupStorageAccount, obj{}),
+		"NoAccount":     there.but(keyBackupStorageAccount, nil),
+	} {
+		for name, tc := range map[string]struct {
+			container string // that the Container reports
+			location  any    // the XR's
+			immutable bool
+		}{
+			"PutBack":               {"uxp", "myctpbackups/uxp", false},
+			"PutBackOtherContainer": {"new", "myctpbackups/uxp", true},
+			"NotPutBack":            {"uxp", "newbackups/uxp", true},
+			"NotPutBackBoth":        {"new", "newbackups/new", true},
+			"Third":                 {"uxp", "thirdbackups/third", true},
+			"TakenOut":              {"uxp", nil, false},
+		} {
+			t.Run(state+"/"+name, func(t *testing.T) {
+				observed := observed.but(keyBackupContainer, containerIn("myctpbackups", tc.container)).named(keyBackupContainer, tc.container)
+				rsp := run(t, backingUp(parameters, obj{"location": tc.location}), options{observed: observed})
+				want := using("myctpbackups", tc.container, "myctpbackups")
+				if state == "NoAccount" && tc.location == nil {
+					// Without a location, a part that is missing isn't composed.
+					want.Account, want.UsageBy, want.UsageOf = nil, nil, nil
+				}
+				if diff := cmp.Diff(want, storageUseOf(rsp)); diff != "" {
+					t.Errorf("storage (-want +got):\n%s", diff)
+				}
+				scope := any(ownAccount)
+				if state == "NoRole" && tc.location == nil {
+					scope = nil
+				}
+				if got := at(rsp, keyBackupRole, "spec", "forProvider", "scope"); got != scope {
+					t.Errorf("scope of backup-role: want %v, got %v", scope, got)
+				}
+				m := locationImmutable(t, rsp)
+				if (m != "") != tc.immutable {
+					t.Errorf("condition BackupLocationImmutable: want %v, got %q", tc.immutable, m)
+				}
+				if tc.immutable && (!strings.HasSuffix(m, "back to myctpbackups/"+tc.container+".") || !strings.Contains(m, tc.location.(string))) {
+					t.Errorf("the message doesn't name both locations: %q", m)
+				}
+			})
+		}
 	}
 }
 

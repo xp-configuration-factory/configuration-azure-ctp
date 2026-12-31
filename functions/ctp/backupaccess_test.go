@@ -30,7 +30,8 @@ func TestBackupRoleWaitsForItsValues(t *testing.T) {
 			there.but(keyBackupIdentity, obj{"atProvider": obj{"principalId": "new"}}), with(granted, obj{"principalId": "new"}),
 		},
 		"InstalledNewAccount": {
-			there.but(keyBackupStorageAccount, obj{"atProvider": obj{"id": accounts + "new"}}), with(granted, obj{"scope": accounts + "new"}),
+			there.but(keyBackupStorageAccount, obj{"atProvider": obj{"id": accounts + "new"}}).but(keyBackupContainer, obj{}),
+			with(granted, obj{"scope": accounts + "new"}),
 		},
 	}
 	for name, tc := range cases {

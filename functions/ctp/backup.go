@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"strings"
 
 	"k8s.io/utils/ptr"
 
@@ -82,18 +83,30 @@ func backupStorageEdges(models map[resource.Name]any) []usageEdge {
 // from being deleted, and one that was replaced would take the backups with it. So
 // everything goes on with the storage in use.
 //
-// It comes after backupGrant, whose scope is the storage account that is there.
+// It comes after backupGrant, whose scope is the Account's storage account, and makes
+// it that of the one in use.
 func (in *input) readStorage() {
 	in.backup.accountObject = in.observedString(keyBackupStorageAccount, "metadata.name")
 
 	// What the provider reports exists in Azure. The external name can be one that the
 	// provider has refused, or that it never got a storage account for.
 	reported := blobContainer{
-		account: cmp.Or(accountOf(in.backupGrant.scope),
-			in.observedString(keyBackupContainer, "status.atProvider.storageAccountName")),
+		account: in.observedString(keyBackupContainer, "status.atProvider.storageAccountName"),
 		// The ID is the container's URL.
 		container: lastSegment(in.observedString(keyBackupContainer, "status.atProvider.id")),
 	}
+	// The Account can be for another storage account than the Container: earlier versions
+	// renamed it with the location, and the provider created the new one when it
+	// restarted. The backups are where the container is.
+	if reported.account == "" || reported.container == "" {
+		reported.account = cmp.Or(accountOf(in.backupGrant.scope), reported.account)
+	}
+	// Both storage accounts were made in the network's resource group, so their IDs differ
+	// in the name only.
+	if scope := in.backupGrant.scope; scope != "" {
+		in.backupGrant.scope = strings.TrimSuffix(scope, accountOf(scope)) + reported.account
+	}
+
 	location := in.backup.location
 	otherAccount := reported.account != "" && reported.account != location.account
 	otherContainer := reported.container != "" && reported.container != location.container

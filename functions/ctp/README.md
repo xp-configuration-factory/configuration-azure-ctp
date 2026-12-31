@@ -27,7 +27,8 @@ A component depends only on the input, never on another component, so the order 
 - A new resource needs an entry in `names.go`. Another composition resource name or `metadata.name` for an existing one deletes
   the live resource and creates a new one. The storage account's name is the one in `spec.parameters.backup.location`.
 - That location is optional. Without it nothing new is composed that needs the storage, and what is there keeps the storage account
-  and the container that it has (`readStorage` in `backup.go`).
+  and the container that it has (`readStorage` in `backup.go`). When it changes, everything goes on with the storage in use. Where
+  the `Account` and the `Container` report different storage accounts, that is the container's.
 - A managed resource gets the policies of `managementMode`, unless it sets its own. In the mode `Full` the storage account and its
   container can be deleted, with the backups in them, so leaving them out of the composition deletes the backups.
 - A resource that waits for something goes through `gate` (`compose.go`), which holds back only its first creation. One that is

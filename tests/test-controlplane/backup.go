@@ -76,6 +76,45 @@ func backupCases() []testCase {
 			},
 		},
 
+		// The location was changed with an earlier version of the package, which renamed the Account, and is now back. The
+		// Account is for the new storage account. The container never left the one before, so UXP uses that, has access to
+		// it, and no condition says otherwise.
+		{
+			name:     "backup-location-put-back",
+			xr:       xr(backup),
+			observed: movedAccount(cluster, deployedRelease("uxp"), identity(reported(obj{"principalId": "principal-1"}))),
+			expected: list{
+				annotated(expect(ref{accountType, "mybackup001"}, obj{}), "mybackup001"),
+				annotated(expect(container, forProvider(obj{"storageAccountNameRef": exact(obj{"name": "mybackup001"})})), "uxp-backups"),
+				configuredStorage("mybackup001", "uxp-backups"),
+				expect(ownRole, forProvider(obj{"scope": accountID("mybackup001")})),
+				withStatus(composesBackup(ownRole), obj{
+					"backup":     exact(obj{"enabled": "yes", "containerRef": "mybackup001/uxp-backups"}),
+					"conditions": list{obj{"type": "Ready"}},
+				}),
+			},
+		},
+
+		// The same, and the location is still the new one. A condition names the storage that has the backups.
+		{
+			name:     "backup-location-not-put-back",
+			xr:       xr(set(backup, "backup.location", "mybackup002/uxp-backups")),
+			observed: movedAccount(cluster, deployedRelease("uxp"), identity(reported(obj{"principalId": "principal-1"}))),
+			expected: list{
+				annotated(expect(ref{accountType, "mybackup001"}, obj{}), "mybackup001"),
+				annotated(expect(container, obj{}), "uxp-backups"),
+				configuredStorage("mybackup001", "uxp-backups"),
+				expect(ownRole, forProvider(obj{"scope": accountID("mybackup001")})),
+				withStatus(composesBackup(ownRole), obj{
+					"backup": exact(obj{"enabled": "yes", "containerRef": "mybackup001/uxp-backups"}),
+					"conditions": list{
+						obj{"type": "Ready"},
+						locationImmutable("mybackup001/uxp-backups", "mybackup002/uxp-backups"),
+					},
+				}),
+			},
+		},
+
 		// Azure hasn't created the storage account, for one because somebody else has its name, so none is in use and the
 		// XR's new location counts. The Account keeps its metadata.name, and what refers to it has to use that one.
 		{
@@ -347,6 +386,14 @@ func locationImmutable(inUse, refused string) obj {
 		"message": "The storage of a control plane's backups can't be moved. They still go to " + inUse + ", not to " + refused +
 			". Set spec.parameters.backup.location back to " + inUse + ".",
 	}
+}
+
+// movedAccount is more and a backup whose Account reports another storage account than its Container.
+func movedAccount(more ...any) list {
+	return append(more,
+		observed("backup-storage-account", ref{accountType, "mybackup001"}, reported(obj{"id": accountID("mybackup002")})),
+		observed("backup-container", container, containerIn("mybackup001", "uxp-backups")),
+	)
 }
 
 // annotated adds the external name to an expectation.
