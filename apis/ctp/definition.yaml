@@ -140,7 +140,7 @@ spec:
                         description: >-
                           Enable UXP backup for this control plane ("yes" or "no"). Switching it
                           off again in managementMode Full deletes the storage account and
-                          container named in location, with the backups in them; the other modes
+                          container of the backups, with the backups in them; the other modes
                           keep them.
                         default: "no"
                         enum: ["yes", "no"]
@@ -155,7 +155,12 @@ spec:
                           other modes never delete them. Needed when backup is enabled: without it
                           nothing is backed up, and the condition BackupLocationMissing in
                           status.controlplane.conditions says so. Taking it out later deletes
-                          neither the storage nor the access to it.
+                          neither the storage nor the access to it. While backup is enabled, a
+                          storage account or container that exists can't be exchanged for another
+                          one: after a change of location the backups still go to the storage in
+                          use, nothing is moved or deleted, and the condition
+                          BackupLocationImmutable names both locations until the old value is
+                          back.
                         pattern: '^[a-z0-9]+/[a-z0-9-]+$'
                       bucketRegion:
                         type: string
@@ -404,7 +409,7 @@ spec:
                       containerRef:
                         description: >-
                           Storage account and container that the backups go to: backup.location, or those
-                          that are there already when the location was taken out. Missing without either.
+                          in use when the location was taken out or changed. Missing without either.
                         type: string
                       identityClientId:
                         description: Client ID of the UserAssignedIdentity created for the UXP backup controller.
@@ -513,7 +518,8 @@ spec:
                       license Secret. RestoreSourceUnknown: backup.installFrom names another
                       storage account than backup.location, but not its resource ID, so nothing
                       is restored. BackupLocationMissing: backup is enabled without a
-                      backup.location.
+                      backup.location. BackupLocationImmutable: backup.location was changed,
+                      but the backups still go to the storage in use, which can't be moved.
                     type: array
                     items:
                       type: object
@@ -522,7 +528,8 @@ spec:
                         type:
                           description: >-
                             What the condition is about: Ready, NodePoolVmSizeImmutable,
-                            LicenseConflict, BackupLocationMissing or RestoreSourceUnknown.
+                            LicenseConflict, BackupLocationMissing, BackupLocationImmutable or
+                            RestoreSourceUnknown.
                           type: string
                         status:
                           description: >-

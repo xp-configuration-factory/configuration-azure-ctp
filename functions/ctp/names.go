@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/crossplane/function-sdk-go/errors"
@@ -132,12 +133,18 @@ var identities = map[resource.Name]struct{ apiVersion, kind, suffix string }{
 // objectName is the metadata.name of a resource in identities.
 func (p *parameters) objectName(key resource.Name) string { return p.id + identities[key].suffix }
 
+// accountObjectName is the metadata.name of the storage account's Account. Crossplane
+// doesn't rename a resource, so one that is there keeps the name that it has.
+func (p *parameters) accountObjectName() string {
+	return cmp.Or(p.backup.accountObject, p.backup.location.account)
+}
+
 func (p *parameters) identityOf(key resource.Name) (identity, error) {
 	if i, ok := identities[key]; ok {
 		return identity{i.apiVersion, i.kind, p.id + i.suffix}, nil
 	}
 	if key == keyBackupStorageAccount {
-		return identity{storageAPI, "Account", p.backup.location.account}, nil
+		return identity{storageAPI, "Account", p.accountObjectName()}, nil
 	}
 	if strings.HasPrefix(string(key), "usage-") {
 		return identity{"protection.crossplane.io/v1beta1", "Usage", p.id + "-" + string(key)}, nil

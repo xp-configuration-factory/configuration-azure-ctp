@@ -90,6 +90,8 @@ func reports(key resource.Name) obj {
 		return obj{"atProvider": obj{"clientId": "backup-client", "principalId": "backup-principal"}}
 	case keyBackupStorageAccount:
 		return obj{"atProvider": obj{"id": ownAccount}}
+	case keyBackupContainer:
+		return containerIn("myctpbackups", "uxp")
 	case keyBackupRole:
 		return roleOn(ownAccount)
 	case keyBackupSourceRole:
@@ -126,6 +128,13 @@ func configFor(account, container string) obj {
 	return obj{"atProvider": obj{"manifest": obj{"spec": obj{"objectStorage": obj{
 		"bucket": container, "config": obj{"storage_account": account},
 	}}}}}
+}
+
+// containerIn is what the provider reports for a Container.
+func containerIn(account, container string) obj {
+	return obj{"atProvider": obj{
+		"id": "https://" + account + ".blob.core.windows.net/" + container, "storageAccountName": account,
+	}}
 }
 
 type observations map[resource.Name]obj

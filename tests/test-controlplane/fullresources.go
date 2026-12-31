@@ -61,7 +61,7 @@ const (
 	fullBackupClientID     = "backup-client-id"
 	fullBackupPrincipalID  = "backup-principal-id"
 	fullResourceGroup      = "/subscriptions/subscription-id/resourceGroups/observed-rg"
-	fullStorageAccountID   = fullResourceGroup + "/providers/Microsoft.Storage/storageAccounts/observedaccount"
+	fullStorageAccountID   = fullResourceGroup + "/providers/Microsoft.Storage/storageAccounts/myctpbackups"
 )
 
 // fullSourceAccountID is the storage account of the backup to restore. It is in another subscription.

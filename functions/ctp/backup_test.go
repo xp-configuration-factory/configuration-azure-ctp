@@ -216,35 +216,203 @@ func TestLocationTakenOutWithOnlyTheRole(t *testing.T) {
 	}
 }
 
-// Which storage is in use, the external names say.
-func TestStorageInUse(t *testing.T) {
-	there := composedBy(t, everything())
-	for key, name := range map[resource.Name]string{keyBackupStorageAccount: "otheraccount", keyBackupContainer: "other-container"} {
-		there = there.but(key, there[key]["status"].(obj))
-		there[key]["metadata"] = with(there[key]["metadata"].(obj), obj{"annotations": obj{externalNameAnnotation: name}})
+// named has another external name and otherwise the status it had.
+func (o observations) named(key resource.Name, external string) observations {
+	out := o.but(key, o[key]["status"].(obj))
+	out[key]["metadata"] = with(o[key]["metadata"].(obj), obj{"annotations": obj{externalNameAnnotation: external}})
+	return out
+}
+
+// storageUse is everything that names the storage account or the container: where they
+// are in Azure, and which Account the others refer to.
+type storageUse struct {
+	Account, Container         any // in Azure
+	ConfigAccount, ConfigStore any
+	ContainerRef               any // in the status
+	Of, UsageBy, UsageOf       any // the metadata.name of the Account
+}
+
+func storageUseOf(rsp *fnv1.RunFunctionResponse) storageUse {
+	config := []string{"spec", "forProvider", "manifest", "spec", "objectStorage"}
+	return storageUse{
+		Account:       annotation(rsp, keyBackupStorageAccount, externalNameAnnotation),
+		Container:     annotation(rsp, keyBackupContainer, externalNameAnnotation),
+		ConfigAccount: at(rsp, keyBackupConfig, append(config, "config", "storage_account")...),
+		ConfigStore:   at(rsp, keyBackupConfig, append(config, "bucket")...),
+		ContainerRef:  status(rsp, "backup", "containerRef"),
+		Of:            at(rsp, keyBackupContainer, "spec", "forProvider", "storageAccountNameRef", "name"),
+		UsageBy:       at(rsp, usageStorageNetwork, "spec", "by", "resourceRef", "name"),
+		UsageOf:       at(rsp, usageContainerStorage, "spec", "of", "resourceRef", "name"),
 	}
-	storage := func(parameters obj) []any {
-		rsp := run(t, parameters, options{observed: there})
-		return []any{
-			annotation(rsp, keyBackupStorageAccount, externalNameAnnotation),
-			annotation(rsp, keyBackupContainer, externalNameAnnotation),
-			at(rsp, keyBackupContainer, "spec", "forProvider", "storageAccountNameRef", "name"),
-			at(rsp, keyBackupConfig, "spec", "forProvider", "manifest", "spec", "objectStorage", "config", "storage_account"),
-			at(rsp, keyBackupConfig, "spec", "forProvider", "manifest", "spec", "objectStorage", "bucket"),
-			at(rsp, usageStorageNetwork, "spec", "by", "resourceRef", "name"),
-			at(rsp, usageContainerStorage, "spec", "of", "resourceRef", "name"),
-			status(rsp, "backup", "containerRef"),
+}
+
+// using is the storageUse of a backup that goes to this container, whose Account has
+// the metadata.name object.
+func using(account, container, object string) storageUse {
+	return storageUse{account, container, account, container, account + "/" + container, object, object, object}
+}
+
+// Without a location, the storage in use is what the provider reports. The external
+// name can be one that never got its storage account, and counts only while nothing is
+// reported.
+func TestStorageInUse(t *testing.T) {
+	there := composedBy(t, everything()).named(keyBackupStorageAccount, "otheraccount").named(keyBackupContainer, "other-container")
+	silent := there.but(keyBackupStorageAccount, obj{}).but(keyBackupContainer, obj{}).but(keyBackupRole, nil)
+	for name, tc := range map[string]struct {
+		observed observations
+		want     storageUse
+	}{
+		"Reported": {there, using("myctpbackups", "uxp", "myctpbackups")},
+		"Silent":   {silent, using("otheraccount", "other-container", "myctpbackups")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := storageUseOf(run(t, withoutLocation(everything()), options{observed: tc.observed}))
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("storage (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// locationImmutable is the message of the condition BackupLocationImmutable, or empty
+// without one.
+func locationImmutable(t *testing.T, rsp *fnv1.RunFunctionResponse) string {
+	t.Helper()
+	conditions, _ := status(rsp, "conditions").([]any)
+	for _, c := range conditions {
+		if dig(c, "type") != "BackupLocationImmutable" {
+			continue
+		}
+		if diff := cmp.Diff([]any{"True", "ImmutableField"}, []any{dig(c, "status"), dig(c, "reason")}); diff != "" {
+			t.Errorf("status and reason of the condition (-want +got):\n%s", diff)
+		}
+		message, _ := dig(c, "message").(string)
+		return message
+	}
+	return ""
+}
+
+// Azure renames neither, and storage that is left behind keeps the resource group of the
+// network. So a location that is changed changes nothing but the condition, in any mode:
+// what is composed is what is composed for the location before.
+func TestLocationChanged(t *testing.T) {
+	before := backingUp(everything(), obj{"bucketRegion": "northeurope"})
+	for _, mode := range []string{modeFull, modeProvision, modeObserveOnly, modeDeprovision} {
+		before := with(before, obj{"managementMode": mode})
+		there := composedBy(t, before)
+		// What an earlier version of the function did to the storage: the provider refused
+		// it, but the specs have it.
+		renamed := there.named(keyBackupStorageAccount, "newbackups").named(keyBackupContainer, "new")
+		renamed[keyBackupStorageAccount]["spec"] = obj{"forProvider": obj{"location": "eastus"}}
+		renamed[keyBackupStorageAccount]["status"] = obj{"atProvider": obj{"id": ownAccount, "location": "northeurope"}}
+		for state, observed := range map[string]observations{
+			"AllThere":            there,
+			"Renamed":             renamed,
+			"NoAccount":           there.but(keyBackupStorageAccount, nil),
+			"AccountSilent":       there.but(keyBackupStorageAccount, obj{}),
+			"NoConfig":            there.but(keyBackupConfig, nil),
+			"NoRole":              there.but(keyBackupRole, nil),
+			"AccountSilentNoRole": there.but(keyBackupStorageAccount, obj{}).but(keyBackupRole, nil),
+		} {
+			want := run(t, before, options{observed: observed})
+			for _, location := range []string{"newbackups/new", "newbackups/uxp", "myctpbackups/new"} {
+				t.Run(mode+"/"+state+"/"+location, func(t *testing.T) {
+					rsp := run(t, backingUp(before, obj{"location": location, "bucketRegion": "eastus"}), options{observed: observed})
+					wanted := identified(want)
+					if state == "NoAccount" {
+						// Nothing says any more which region it was in.
+						dig(wanted[string(keyBackupStorageAccount)], "spec", "forProvider").(map[string]any)["location"] = "eastus"
+					}
+					if diff := cmp.Diff(wanted, identified(rsp)); diff != "" {
+						t.Errorf("composed (-for the location before +now):\n%s", diff)
+					}
+					if got := status(rsp, "backup", "containerRef"); got != "myctpbackups/uxp" {
+						t.Errorf("status.controlplane.backup.containerRef: want the container in use, got %v", got)
+					}
+					m := locationImmutable(t, rsp)
+					if !strings.Contains(m, "myctpbackups/uxp") || !strings.Contains(m, location) {
+						t.Errorf("the message doesn't name both locations: %q", m)
+					}
+				})
+			}
 		}
 	}
-	const account, container = "otheraccount", "other-container"
-	want := []any{account, container, account, account, container, account, account, account + "/" + container}
-	if diff := cmp.Diff(want, storage(withoutLocation(everything()))); diff != "" {
-		t.Errorf("storage without a location (-want +got):\n%s", diff)
+}
+
+// The container of the location before isn't there yet. In the same storage account the
+// new one takes its place. In another one it doesn't: the storage account stays.
+func TestLocationChangedWithoutContainer(t *testing.T) {
+	there := composedBy(t, everything())
+	for name, tc := range map[string]struct {
+		observed  observations
+		location  string
+		want      storageUse
+		immutable bool
+	}{
+		"NewContainer":       {there.but(keyBackupContainer, obj{}), "myctpbackups/new", using("myctpbackups", "new", "myctpbackups"), false},
+		"NewAccount":         {there.but(keyBackupContainer, obj{}), "newbackups/new", using("myctpbackups", "uxp", "myctpbackups"), true},
+		"NewAccountOnlyRole": {there.but(keyBackupContainer, obj{}).but(keyBackupStorageAccount, obj{}), "newbackups/new", using("myctpbackups", "uxp", "myctpbackups"), true},
+		"NothingButAccount": {
+			there.but(keyBackupContainer, nil).but(keyBackupConfig, nil), "newbackups/new", using("myctpbackups", "new", "myctpbackups"), true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rsp := run(t, backingUp(everything(), obj{"location": tc.location}), options{observed: tc.observed})
+			if diff := cmp.Diff(tc.want, storageUseOf(rsp)); diff != "" {
+				t.Errorf("storage (-want +got):\n%s", diff)
+			}
+			if m := locationImmutable(t, rsp); (m != "") != tc.immutable {
+				t.Errorf("condition BackupLocationImmutable: want %v, got %q", tc.immutable, m)
+			}
+		})
 	}
-	// A location that is set wins.
-	want = []any{"myctpbackups", "uxp", "myctpbackups", "myctpbackups", "uxp", "myctpbackups", "myctpbackups", "myctpbackups/uxp"}
-	if diff := cmp.Diff(want, storage(everything())); diff != "" {
-		t.Errorf("storage with a location (-want +got):\n%s", diff)
+}
+
+// Azure has refused the storage account, for one because somebody else has its name, or
+// an earlier version composed it without a location. Then no storage is in use, and the
+// location that the user sets has to work. Crossplane never renames the Account, so what
+// refers to it goes by the name that it has.
+func TestLocationSetBeforeStorage(t *testing.T) {
+	const generated = "my-xr-0123456789ab"
+	parameters := backingUp(everything(), obj{"location": "newbackups/new", "bucketRegion": "eastus"})
+	taken := composedBy(t, everything()).but(keyBackupRole, nil).but(keyBackupStorageAccount, obj{}).but(keyBackupContainer, obj{})
+	// The provider looks the name of the storage account up once, and keeps it.
+	taken[keyBackupContainer]["spec"] = obj{"forProvider": obj{"storageAccountName": "myctpbackups"}}
+	resolved := taken.but(keyBackupContainer, obj{})
+	resolved[keyBackupContainer]["spec"] = obj{"forProvider": obj{"storageAccountName": "newbackups"}}
+	// Both exist, but not together: the provider can't take the container to the storage
+	// account.
+	apart := taken.but(keyBackupContainer, containerIn("myctpbackups", "new")).
+		but(keyBackupStorageAccount, obj{"atProvider": obj{"id": strings.Replace(ownAccount, "myctpbackups", "newbackups", 1)}})
+	nameless := taken.named(keyBackupStorageAccount, "").named(keyBackupContainer, "")
+	nameless[keyBackupStorageAccount]["metadata"].(obj)["name"] = generated
+	nameless[keyBackupContainer]["spec"] = obj{"forProvider": obj{"storageAccountNameRef": obj{"name": ""}}}
+
+	for name, tc := range map[string]struct {
+		observed observations
+		object   string
+		policy   any
+	}{
+		"NameTaken":    {taken, "myctpbackups", obj{"resolve": "Always"}},
+		"NameResolved": {resolved, "myctpbackups", nil},
+		"Apart":        {apart, "myctpbackups", nil},
+		"Nameless":     {nameless, generated, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rsp := run(t, parameters, options{observed: tc.observed})
+			if diff := cmp.Diff(using("newbackups", "new", tc.object), storageUseOf(rsp)); diff != "" {
+				t.Errorf("storage (-want +got):\n%s", diff)
+			}
+			if got := at(rsp, keyBackupStorageAccount, "spec", "forProvider", "location"); got != "eastus" {
+				t.Errorf("region of the storage account: want eastus, got %v", got)
+			}
+			if diff := cmp.Diff(tc.policy, at(rsp, keyBackupContainer, "spec", "forProvider", "storageAccountNameRef", "policy")); diff != "" {
+				t.Errorf("policy of the reference to the storage account (-want +got):\n%s", diff)
+			}
+			if m := locationImmutable(t, rsp); m != "" {
+				t.Errorf("no storage is in use, but the condition says: %q", m)
+			}
+		})
 	}
 }
 
@@ -278,16 +446,19 @@ func TestStorageWithoutNames(t *testing.T) {
 	}
 }
 
-// The condition is there only while the backup is on and its location is missing.
-func TestNoLocationMissing(t *testing.T) {
+// The conditions about the location are there only while the backup is on and its
+// location is missing or another one than that of the storage in use.
+func TestNoLocationCondition(t *testing.T) {
 	for name, parameters := range map[string]obj{
 		"Located":   everything(),
 		"BackupOff": with(everything(), obj{"backup": obj{"enabled": "no"}}),
+		"Off":       backingUp(everything(), obj{"enabled": "no", "location": "newbackups/new"}),
 		"NoBackup":  with(everything(), obj{"backup": nil}),
 	} {
 		for state, observed := range map[string]observations{"First": nil, "Settled": settled()} {
 			t.Run(name+"/"+state, func(t *testing.T) {
-				if m := locationMissing(t, run(t, parameters, options{observed: observed})); m != "" {
+				rsp := run(t, parameters, options{observed: observed})
+				if m := locationMissing(t, rsp) + locationImmutable(t, rsp); m != "" {
 					t.Errorf("the condition says: %q", m)
 				}
 			})

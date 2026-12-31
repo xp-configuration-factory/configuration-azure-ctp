@@ -57,6 +57,51 @@ func backupCases() []testCase {
 			)},
 		},
 
+		// The storage account is there, and the container. The XR names another container in the same storage account.
+		// UXP goes on with the one in use, and a condition says so.
+		{
+			name: "backup-container-changed",
+			xr:   xr(set(backup, "backup.location", "mybackup001/uxp-other")),
+			observed: list{
+				observed("backup-storage-account", ref{accountType, "mybackup001"}, reported(obj{"id": accountID("mybackup001")})),
+				observed("backup-container", container, containerIn("mybackup001", "uxp-backups")),
+			},
+			expected: list{
+				annotated(expect(container, forProvider(obj{"storageAccountNameRef": exact(obj{"name": "mybackup001"})})), "uxp-backups"),
+				configuredStorage("mybackup001", "uxp-backups"),
+				withStatus(expect(ref{controlPlaneType, "test-xr"}, obj{}), obj{
+					"backup":     exact(obj{"enabled": "yes", "containerRef": "mybackup001/uxp-backups"}),
+					"conditions": list{waiting(0, 2), locationImmutable("mybackup001/uxp-backups", "mybackup001/uxp-other")},
+				}),
+			},
+		},
+
+		// Azure hasn't created the storage account, for one because somebody else has its name, so none is in use and the
+		// XR's new location counts. The Account keeps its metadata.name, and what refers to it has to use that one.
+		{
+			name: "backup-location-corrected",
+			xr:   xr(set(backup, "backup.location", "mybackup002/uxp-other")),
+			observed: list{
+				observed("backup-storage-account", ref{accountType, "mybackup001"}, conditions(notReady, notSynced)),
+				merge(observed("backup-container", container, conditions(notReady, notSynced)), obj{
+					"spec": forProvider(obj{"storageAccountName": "mybackup001"}),
+				}),
+			},
+			expected: list{
+				annotated(expect(ref{accountType, "mybackup001"}, obj{}), "mybackup002"),
+				annotated(expect(container, forProvider(obj{
+					"storageAccountNameRef": exact(obj{"name": "mybackup001", "policy": obj{"resolve": "Always"}}),
+				})), "uxp-other"),
+				configuredStorage("mybackup002", "uxp-other"),
+				expect(ref{usageType, "test-cp-usage-backup-storage-network"}, obj{"by": obj{"resourceRef": obj{"name": "mybackup001"}}}),
+				expect(ref{usageType, "test-cp-usage-backup-container-storage"}, obj{"of": obj{"resourceRef": obj{"name": "mybackup001"}}}),
+				withStatus(expect(ref{controlPlaneType, "test-xr"}, obj{}), obj{
+					"backup":     exact(obj{"enabled": "yes", "containerRef": "mybackup002/uxp-other"}),
+					"conditions": list{waiting(0, 2)},
+				}),
+			},
+		},
+
 		// UXP's own Backup, BackupSchedule and Restore objects can run again in the control plane that is restored
 		// from a backup that has them.
 		{
@@ -293,6 +338,29 @@ func locationMissing(message string) obj {
 	return obj{"type": "BackupLocationMissing", "status": "True", "reason": "MissingField", "message": message}
 }
 
+// locationImmutable is the condition of an XR whose backup.location isn't the storage in use.
+func locationImmutable(inUse, refused string) obj {
+	return obj{
+		"type":   "BackupLocationImmutable",
+		"status": "True",
+		"reason": "ImmutableField",
+		"message": "The storage of a control plane's backups can't be moved. They still go to " + inUse + ", not to " + refused +
+			". Set spec.parameters.backup.location back to " + inUse + ".",
+	}
+}
+
+// annotated adds the external name to an expectation.
+func annotated(r obj, external string) obj {
+	return merge(r, obj{"metadata": merge(r["metadata"].(obj), obj{"annotations": obj{externalName: external}})})
+}
+
+// configuredStorage expects UXP's BackupConfig to name this container.
+func configuredStorage(account, container string) obj {
+	return expect(object("backup-config"), manifest(obj{"spec": obj{"objectStorage": obj{
+		"bucket": container, "config": exact(obj{"storage_account": account}),
+	}}}))
+}
+
 // installFrom is the backup of the control plane test-cp, which restores from another one.
 func installFrom(from obj) obj {
 	return obj{"backup": obj{"enabled": "yes", "location": "mybackup001/uxp-backups", "installFrom": from}}
@@ -309,6 +377,7 @@ var (
 	ownRole       = ref{roleAssignmentType, "test-cp-backup-role"}
 	sourceRole    = ref{roleAssignmentType, "test-cp-backup-source-role"}
 	restoreObject = object("backup-restore")
+	container     = ref{containerType, "test-cp-backup-container"}
 
 	refusedSpec = obj{
 		"backupRef": obj{"name": "old-cp-backup-002"},

@@ -67,11 +67,14 @@ type autoscalingParameters struct {
 
 type backupParameters struct {
 	enabled bool
-	// location is that of the XR, and located whether the XR has one: it is optional.
-	// Without one, location is what newInput reads: the container that is there
-	// already, or empty.
+	// location is where the backups go: that of the XR, unless another container is in
+	// use already (readStorage). located is whether the XR has one, which is optional,
+	// and refused is the XR's where it isn't the one in use. The other two can be empty.
 	location blobContainer
 	located  bool
+	refused  blobContainer
+	// accountObject is the metadata.name of the Account that is there, or empty.
+	accountObject string
 	// region may differ from the cluster's, so that the backups survive the loss
 	// of that one.
 	region   string
@@ -109,7 +112,9 @@ func (c blobContainer) String() string { return c.account + "/" + c.container }
 func (c blobContainer) named() bool { return blobLocation.MatchString(c.String()) }
 
 // accountOf is the name of the storage account that has this resource ID.
-func accountOf(resourceID string) string { return resourceID[strings.LastIndex(resourceID, "/")+1:] }
+func accountOf(resourceID string) string { return lastSegment(resourceID) }
+
+func lastSegment(path string) string { return path[strings.LastIndex(path, "/")+1:] }
 
 type k8gbParameters struct {
 	feature

@@ -1,8 +1,8 @@
 package main
 
 // The control plane with every add-on on, in the states it goes through: with nothing observed, with every gate open
-// and settled, in each managementMode, settled with one gate closed again, without the location of the backup, and with
-// everything switched off. What it composes is in fullresources.go.
+// and settled, in each managementMode, settled with one gate closed again, without the location of the backup or with
+// another one, and with everything switched off. What it composes is in fullresources.go.
 //
 // The XR's name, its id and its namespace differ, and so does every parameter from its default and from every other
 // one. The names of the composed resources come from the id, the storage account's from backup.location, and their
@@ -121,6 +121,7 @@ var fullStatus = map[string]obj{
 		"principalId": fullBackupPrincipalID,
 	}},
 	"backup-storage-account": {"atProvider": obj{"id": fullStorageAccountID}},
+	"backup-container":       containerIn("myctpbackups", "uxp-nightly"),
 	"backup-role":            roleOn(fullBackupPrincipalID, fullStorageAccountID),
 	"backup-source-role":     roleOn(fullBackupPrincipalID, fullSourceAccountID),
 	"backup-config":          configFor("myctpbackups", "uxp-nightly"),
@@ -448,6 +449,23 @@ func locationTakenOut() testCase {
 	}
 }
 
+// locationChanged has everything there, and an XR whose backup is to go to another storage account, container and
+// region. Everything stays as it is, for the storage in use, and a condition names both locations.
+func locationChanged() testCase {
+	return testCase{
+		name: "full-backup-location-changed",
+		xr: set(set(settledXR(nil), "spec.parameters.backup.location", "newctpbackups/uxp-hourly"),
+			"spec.parameters.backup.bucketRegion", "uksouth"),
+		observed: settled(),
+		expected: append(list{
+			composesFull(fullResources.keys, "True", merge(settledStatus, obj{
+				"conditions": append(slices.Clone(settledStatus["conditions"].(list)),
+					locationImmutable("myctpbackups/uxp-nightly", "newctpbackups/uxp-hourly")),
+			})),
+		}, wholeAll(full, fullResources.keys, releasesMarkedReady, vpa, knative)...),
+	}
+}
+
 // switchedOff has everything there, and an XR that asks for none of the add-ons any more, nor for a license. What was
 // theirs goes.
 func switchedOff() testCase {
@@ -557,6 +575,7 @@ func fullCases() []testCase {
 		statusEmpty("full-storage-account-without-status", "backup-storage-account", settledStatus),
 
 		locationTakenOut(),
+		locationChanged(),
 		switchedOff(),
 	}
 }

@@ -169,6 +169,13 @@ func configFor(account, container string) obj {
 	}}}}}
 }
 
+// containerIn is what the provider reports for a Container.
+func containerIn(account, container string) obj {
+	return obj{"atProvider": obj{
+		"id": "https://" + account + ".blob.core.windows.net/" + container, "storageAccountName": account,
+	}}
+}
+
 func conditions(c ...any) obj { return obj{"conditions": list(c)} }
 
 var (

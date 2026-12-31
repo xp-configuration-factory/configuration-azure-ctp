@@ -153,6 +153,11 @@ func conditions(in *input) *[]azurev1alpha1.ControlPlaneStatusControlplaneCondit
 		}
 		add("BackupLocationMissing", "True", "MissingField", message)
 	}
+	if refused := in.backup.refused; in.backup.enabled && refused != (blobContainer{}) {
+		add("BackupLocationImmutable", "True", "ImmutableField", fmt.Sprintf(
+			"The storage of a control plane's backups can't be moved. They still go to %s, not to %s. "+
+				"Set spec.parameters.backup.location back to %s.", in.backup.location, refused, in.backup.location))
+	}
 	if in.restoreSourceUnknown() {
 		account := in.backup.restoreFrom.account
 		add("RestoreSourceUnknown", "True", "MissingField", fmt.Sprintf(

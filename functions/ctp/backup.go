@@ -76,32 +76,58 @@ func backupStorageEdges(models map[resource.Name]any) []usageEdge {
 	return edges
 }
 
-// readStorage finds the storage of a backup that has no location, or no longer. What
-// is there of the backup stays, and needs its names and the region of the storage
-// account.
+// readStorage finds the storage that is in use, and makes it the location when the XR
+// has none, or another one. The provider moves neither a storage account nor a
+// container. An account that was left behind would keep the network's resource group
+// from being deleted, and one that was replaced would take the backups with it. So
+// everything goes on with the storage in use.
 //
-// Both have an external name. Earlier versions left it empty when they had no
-// location either, and such a resource goes by its own name.
+// It comes after backupGrant, whose scope is the storage account that is there.
 func (in *input) readStorage() {
-	if in.backup.located {
+	in.backup.accountObject = in.observedString(keyBackupStorageAccount, "metadata.name")
+
+	// What the provider reports exists in Azure. The external name can be one that the
+	// provider has refused, or that it never got a storage account for.
+	reported := blobContainer{
+		account: cmp.Or(accountOf(in.backupGrant.scope),
+			in.observedString(keyBackupContainer, "status.atProvider.storageAccountName")),
+		// The ID is the container's URL.
+		container: lastSegment(in.observedString(keyBackupContainer, "status.atProvider.id")),
+	}
+	location := in.backup.location
+	otherAccount := reported.account != "" && reported.account != location.account
+	otherContainer := reported.container != "" && reported.container != location.container
+	if in.backup.located && !otherAccount && !otherContainer {
 		return
 	}
+
+	// Earlier versions left the external names empty when they had no location, and such
+	// a resource goes by its own name.
 	const config = "spec.forProvider.manifest.spec.objectStorage"
 	in.backup.location = blobContainer{
 		account: cmp.Or(
+			reported.account,
 			in.observedString(keyBackupStorageAccount, "metadata.annotations["+externalNameAnnotation+"]"),
-			in.observedString(keyBackupStorageAccount, "metadata.name"),
+			in.backup.accountObject,
 			in.observedString(keyBackupContainer, "spec.forProvider.storageAccountNameRef.name"),
 			in.observedString(keyBackupConfig, config+".config.storage_account"),
-			accountOf(in.observedString(keyBackupRole, "spec.forProvider.scope")),
 		),
 		container: cmp.Or(
+			reported.container,
 			in.observedString(keyBackupContainer, "metadata.annotations["+externalNameAnnotation+"]"),
 			in.observedString(keyBackupConfig, config+".bucket"),
 			in.observedString(keyBackupContainer, "metadata.name"),
+			location.container,
 		),
 	}
-	in.backup.region = cmp.Or(in.observedString(keyBackupStorageAccount, "spec.forProvider.location"), in.backup.region)
+	in.backup.region = cmp.Or(
+		in.observedString(keyBackupStorageAccount, "status.atProvider.location"),
+		in.observedString(keyBackupStorageAccount, "spec.forProvider.location"),
+		in.backup.region,
+	)
+	if in.backup.located {
+		in.backup.refused = location
+	}
 }
 
 func backupConfigName(in *input) string { return in.id + "-backup" }
@@ -140,16 +166,26 @@ func backupStorageAccount(in *input) *storagev1beta1.Account {
 }
 
 func backupContainer(in *input) *storagev1beta1.Container {
+	account := &storagev1beta1.ContainerSpecForProviderStorageAccountNameRef{
+		Name: ptr.To(in.accountObjectName()),
+	}
+	// The provider looks the name of the storage account up once. It may have done so
+	// for a location that never got its storage account. Once there is a container, the
+	// provider refuses another one.
+	resolved := in.observedString(keyBackupContainer, "spec.forProvider.storageAccountName")
+	if resolved != "" && resolved != in.backup.location.account && in.observedString(keyBackupContainer, "status.atProvider.id") == "" {
+		account.Policy = &storagev1beta1.ContainerSpecForProviderStorageAccountNameRefPolicy{
+			Resolve: ptr.To(storagev1beta1.ContainerSpecForProviderStorageAccountNameRefPolicyResolveAlways),
+		}
+	}
 	return &storagev1beta1.Container{
 		Metadata: annotated(map[string]string{externalNameAnnotation: in.backup.location.container}),
 		Spec: &storagev1beta1.ContainerSpec{
 			ManagementPolicies: policyItems[storagev1beta1.ContainerSpecManagementPoliciesItem](backupStoragePolicies(in)),
 			ProviderConfigRef:  azureProviderConfig[storagev1beta1.ContainerSpecProviderConfigRef](in),
 			ForProvider: &storagev1beta1.ContainerSpecForProvider{
-				StorageAccountNameRef: &storagev1beta1.ContainerSpecForProviderStorageAccountNameRef{
-					Name: ptr.To(in.backup.location.account),
-				},
-				ContainerAccessType: ptr.To("private"),
+				StorageAccountNameRef: account,
+				ContainerAccessType:   ptr.To("private"),
 			},
 		},
 	}
