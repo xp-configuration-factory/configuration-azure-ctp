@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/google/uuid"
 
 	"github.com/crossplane/function-sdk-go/resource"
@@ -101,6 +102,50 @@ func TestRoleForAnotherHasAnotherID(t *testing.T) {
 	}
 	if a, b := roleAssignmentID("r", roleGrant{"p", "/s/a"}), roleAssignmentID("r", roleGrant{"p", "/s/b"}); lastSegment(a) == lastSegment(b) {
 		t.Errorf("two scopes have one name: %s and %s", a, b)
+	}
+}
+
+// A role that Azure never made, for example because the ID of the storage account to
+// restore from has a typo, has the external name that the function derived for that
+// grant. When the grant is corrected, the name has to follow: under the old one the
+// provider would look in the wrong place, and no other management cluster would find
+// what it makes.
+func TestRoleNeverMadeFollowsItsGrant(t *testing.T) {
+	there := installed(t)
+	for key, id := range azureIDs {
+		if key == keyBackupIdentity {
+			continue
+		}
+		wanted := dig(there[key], "spec", "forProvider").(obj)
+		role, scope := wanted["roleDefinitionName"].(string), wanted["scope"].(string)
+		typo := strings.Replace(scope, "-rg", "-typo-rg", 1)
+		earlier := scope + "/providers/Microsoft.Authorization/roleAssignments/earlier"
+		for before, grant := range map[string]roleGrant{
+			"Scope":     {principalID: wanted["principalId"].(string), scope: typo},
+			"Principal": {principalID: "before", scope: scope},
+		} {
+			derived := roleAssignmentID(role, grant)
+			for name, tc := range map[string]struct{ external, reported, want string }{
+				"NeverMade": {derived, "", id},
+				// Azure has the first, and the function didn't derive the second.
+				"Made":    {derived, derived, derived},
+				"Renamed": {earlier, "", earlier},
+			} {
+				observed := there.but(key, obj{"atProvider": obj{}}).identified(key, tc.external, tc.reported)
+				observed[key]["spec"] = obj{"forProvider": with(wanted, obj{
+					"name": lastSegment(tc.external), "principalId": grant.principalID, "scope": grant.scope,
+				})}
+				t.Run(string(key)+"/"+before+"/"+name, func(t *testing.T) {
+					rsp := run(t, everything(), options{observed: observed})
+					if got := annotation(rsp, key, externalNameAnnotation); got != tc.want {
+						t.Errorf("external name:\nwant %v\ngot  %v", tc.want, got)
+					}
+					if diff := cmp.Diff(with(wanted, obj{"name": lastSegment(tc.want)}), at(rsp, key, "spec", "forProvider")); diff != "" {
+						t.Errorf("role (-want +got):\n%s", diff)
+					}
+				})
+			}
+		}
 	}
 }
 

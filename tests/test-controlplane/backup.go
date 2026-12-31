@@ -1,5 +1,7 @@
 package main
 
+import "strings"
+
 func backupCases() []testCase {
 	backup := obj{"backup": obj{"enabled": "yes", "location": "mybackup001/uxp-backups"}}
 	cluster := observed("aks", aks, obj{"aks": obj{"oidcUrl": "https://issuer.example.org"}})
@@ -271,6 +273,27 @@ func backupCases() []testCase {
 			},
 		},
 
+		// storageAccountId had a typo, so Azure never made the role. Corrected, the role gets the ID of the right one.
+		{
+			name: "install-from-corrected",
+			xr:   xr(installFrom(otherAccount)),
+			observed: withAccess(map[string]obj{"backup-source-role": merge(
+				identifiedAs(observed("backup-source-role", sourceRole, nil),
+					roleID(mistypedAccountID, roleName(mistypedAccountID, "Storage Blob Data Reader", "principal-1"))),
+				obj{
+					"spec":   forProvider(obj{"principalId": "principal-1", "scope": mistypedAccountID}),
+					"status": conditions(notReady, notSynced),
+				},
+			)}),
+			expected: list{
+				identifiedAs(expect(sourceRole, forProvider(obj{
+					"name":  roleName(sourceAccountID, "Storage Blob Data Reader", "principal-1"),
+					"scope": sourceAccountID,
+				})), roleID(sourceAccountID, roleName(sourceAccountID, "Storage Blob Data Reader", "principal-1"))),
+				composesBackup(object("backup-source-config"), sourceRole, ownRole),
+			},
+		},
+
 		// The backup of another control plane. Its container gets a BackupConfig of its own, and UXP may only read its
 		// storage account. The Restore waits until UXP can.
 		{
@@ -480,7 +503,9 @@ func accountID(name string) string {
 
 var (
 	sourceAccountID = accountID("oldbackup001")
-	otherAccount    = obj{"location": "oldbackup001/uxp-old", "storageAccountId": sourceAccountID, "name": "old-cp-backup-002"}
+	// mistypedAccountID is sourceAccountID with another resource group.
+	mistypedAccountID = strings.Replace(sourceAccountID, "/old-cp-rg/", "/typo-rg/", 1)
+	otherAccount      = obj{"location": "oldbackup001/uxp-old", "storageAccountId": sourceAccountID, "name": "old-cp-backup-002"}
 
 	backupIdentity = ref{identityType, "test-cp-backup-identity"}
 	identityID     = "/subscriptions/x/resourceGroups/test-cp-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/test-cp-backup-identity"

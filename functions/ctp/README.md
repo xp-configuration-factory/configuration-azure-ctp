@@ -41,7 +41,8 @@ A component depends only on the input, never on another component, so the order 
 - The provider finds a `UserAssignedIdentity` and a `RoleAssignment` only by their ID in Azure. The function gives both that ID as
   their external name (`azureID` in `models.go`), so that a new management cluster finds what an earlier one made. The ID of a role
   assignment comes from its principal, role and scope. If it were made in another way, nothing that is in Azure would be found any
-  more. What is observed keeps the ID that it has.
+  more. What is observed keeps the ID that it has. Only a role assignment for which the provider has reported no ID, and whose
+  external name the function derived itself, gets another one when its principal or scope changes (`roleAssignmentName`).
 - Azure can't change a role assignment, and the provider refuses to. While a `RoleAssignment` is for another principal or scope than
   it should be, it is left out, so that Crossplane deletes it, and then composed again for the right one (`replaceRole` in
   `models.go`). A `Usage` of it has to be left out with it, or the role stays. In the mode `Provision` the old role assignment stays

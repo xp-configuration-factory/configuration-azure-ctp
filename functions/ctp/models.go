@@ -40,9 +40,12 @@ func named(external string) *metav1.ObjectMeta {
 // Azure refuses to create it a second time. So a new management cluster finds what an
 // earlier one made only by an ID that the function derives.
 //
-// A resource that is there keeps its ID, which can be another one: the provider made
-// up the names of the role assignments of earlier versions of the package. The provider
-// reports the ID, but doesn't always write it into the external name.
+// A resource that is there keeps the ID that it has, which can be another one: the
+// provider made up the names of the role assignments of earlier versions of the package.
+// The provider reports the ID, but doesn't always write it into the external name.
+//
+// An external name alone doesn't say that Azure has the resource: this function may have
+// derived it. For a role assignment that makes a difference, see roleAssignmentName.
 func (in *input) azureID(key resource.Name, derived string) string {
 	return cmp.Or(
 		in.observedString(key, "metadata.annotations["+externalNameAnnotation+"]"),
@@ -124,12 +127,22 @@ func (g roleGrant) complete() bool { return g.principalID != "" && g.scope != ""
 
 func (g roleGrant) String() string { return "principal " + g.principalID + " on " + g.scope }
 
+// composedFor is what the RoleAssignment key was last composed for, whether Azure made it
+// or not.
+func (in *input) composedFor(key resource.Name) roleGrant {
+	return roleGrant{
+		principalID: in.observedString(key, "spec.forProvider.principalId"),
+		scope:       in.observedString(key, "spec.forProvider.scope"),
+	}
+}
+
 // lastingGrant fills in what is missing in reported from the RoleAssignment key, if
 // that is there. With another principal or scope it would be another one.
 func (in *input) lastingGrant(key resource.Name, reported roleGrant) roleGrant {
+	before := in.composedFor(key)
 	return roleGrant{
-		principalID: cmp.Or(reported.principalID, in.observedString(key, "spec.forProvider.principalId")),
-		scope:       cmp.Or(reported.scope, in.observedString(key, "spec.forProvider.scope")),
+		principalID: cmp.Or(reported.principalID, before.principalID),
+		scope:       cmp.Or(reported.scope, before.scope),
 	}
 }
 
@@ -176,8 +189,22 @@ func roleAssignmentID(role string, grant roleGrant) string {
 	return grant.scope + "/providers/Microsoft.Authorization/roleAssignments/" + uuid.NewSHA1(uuid.NameSpaceURL, []byte(unique)).String()
 }
 
+// roleAssignmentName is the external name of the RoleAssignment key. While the provider
+// has reported no ID, one that this function derived for an earlier grant gives way to
+// that for this grant. Under the old one the provider would look for the role in the
+// wrong scope, or make it under a name that no other management cluster derives.
+func (in *input) roleAssignmentName(key resource.Name, role string, grant roleGrant) string {
+	derived := roleAssignmentID(role, grant)
+	reported := in.observedString(key, "status.atProvider.id")
+	external := in.observedString(key, "metadata.annotations["+externalNameAnnotation+"]")
+	if reported == "" && external == roleAssignmentID(role, in.composedFor(key)) {
+		return derived
+	}
+	return in.azureID(key, derived)
+}
+
 func roleAssignment(in *input, key resource.Name, role string, grant roleGrant) *authorizationv1beta1.RoleAssignment {
-	id := in.azureID(key, roleAssignmentID(role, grant))
+	id := in.roleAssignmentName(key, role, grant)
 	return &authorizationv1beta1.RoleAssignment{
 		Metadata: named(id),
 		Spec: &authorizationv1beta1.RoleAssignmentSpec{
