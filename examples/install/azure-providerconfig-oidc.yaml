@@ -5,22 +5,37 @@
 # provider pods.
 #
 # Prerequisites:
-#   1. The cluster running this provider must be configured with an OIDC
-#      issuer that Azure AD trusts (AKS oidcIssuerProfile, EKS pod-identity
-#      federation, GKE workload-identity-federation, etc.).
-#   2. A UserAssignedIdentity in Azure with a FederatedIdentityCredential
-#      whose issuer matches that cluster's OIDC issuer and whose subject is
-#      the provider's projected ServiceAccount
-#      (e.g. system:serviceaccount:upbound-system:upbound-provider-azure-network).
-#   3. The provider pod must mount the projected SA token at
-#      oidcTokenFilePath (typically /var/run/secrets/azure/tokens/azure-identity-token).
-#   4. The provider pod must carry the label `azure.workload.identity/use: "true"`
-#      and the SA must have the annotation `azure.workload.identity/client-id`
-#      set to the UserAssignedIdentity's clientID.
+#   1. The cluster running the providers has an OIDC issuer that Azure AD can
+#      reach (on AKS enable oidcIssuerProfile; EKS and GKE clusters have one) and
+#      the Azure Workload Identity webhook (on AKS enable workload identity,
+#      elsewhere install it).
+#   2. A ServiceAccount with a fixed name for each provider that calls Azure:
+#      provider-family-azure and provider-azure-authorization, -containerservice,
+#      -managedidentity, -network and -storage. Set the name in the
+#      serviceAccountTemplate of a DeploymentRuntimeConfig that the Provider
+#      references. Without one the ServiceAccount is named after the provider's
+#      revision and gets another name with every upgrade.
+#   3. The label `azure.workload.identity/use: "true"` on the provider pods, set
+#      in the deploymentTemplate of the same DeploymentRuntimeConfig. The webhook
+#      then mounts the projected ServiceAccount token.
+#   4. A UserAssignedIdentity in Azure with the roles the providers need (see
+#      README "Required Azure permissions") and, for each of these
+#      ServiceAccounts, a FederatedIdentityCredential with
+#        Issuer   = the cluster's OIDC issuer
+#        Subject  = system:serviceaccount:<namespace>:<ServiceAccount>
+#        Audience = api://AzureADTokenExchange
+#      A subject names exactly one ServiceAccount, wildcards are not expanded.
+#      The namespace is the one the provider pods run in, crossplane-system for
+#      UXP, e.g. system:serviceaccount:crossplane-system:provider-azure-network.
 #
-# Note: this is NOT for the AKS cluster created by this configuration (that
-# cluster is the workload cluster — UXP runs on the upper cluster). Use this
-# manifest on the upper management cluster.
+# The provider reads the token from the path in AZURE_FEDERATED_TOKEN_FILE, which
+# the webhook sets. Set spec.oidcTokenFilePath only if you mount the token
+# yourself: it overrides that variable, and the webhook's path differs between
+# its versions.
+#
+# Note: use this manifest on the upper (management) cluster, where this
+# configuration is installed. It is NOT for the AKS cluster this configuration
+# creates: that one gets a UXP of its own, which doesn't use this ProviderConfig.
 apiVersion: azure.m.upbound.io/v1beta1
 kind: ProviderConfig
 metadata:
@@ -32,4 +47,3 @@ spec:
   clientID: REPLACE-WITH-USER-ASSIGNED-IDENTITY-CLIENT-ID
   tenantID: REPLACE-WITH-AZURE-AD-TENANT-ID
   subscriptionID: REPLACE-WITH-AZURE-SUBSCRIPTION-ID
-  oidcTokenFilePath: /var/run/secrets/azure/tokens/azure-identity-token

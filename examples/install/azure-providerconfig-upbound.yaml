@@ -4,21 +4,24 @@
 # minted by Upbound and exchanged for Azure AD tokens via a federated
 # credential on a UserAssignedIdentity.
 #
-# Prerequisites in Azure AD (one-time setup per Upbound org):
-#   1. Create a UserAssignedIdentity (or App Registration) in the target
-#      subscription.
-#   2. Grant it the roles it needs (Contributor on the subscription, or a
-#      narrower scope).
+# Prerequisites in Azure (one-time setup; step 3 for every Upbound control plane
+# that uses the identity):
+#   1. Create a UserAssignedIdentity (or an App Registration).
+#   2. Grant it the roles it needs on the target subscription: Contributor, and
+#      for a ControlPlane with a backup or with k8gb also User Access
+#      Administrator (see README "Required Azure permissions").
 #   3. Add a Federated Credential on the identity whose:
 #        Issuer  = https://proidc.upbound.io   (Upbound's OIDC issuer)
-#        Subject = system:serviceaccount:upbound-system:provider-azure-*
-#                  (or the specific provider service account; see Upbound docs)
+#        Subject = mcp:<organization>/<control plane>:provider:provider-azure
+#                  (the control plane this package is installed on; the same
+#                  subject for all Azure providers on it. Azure compares it
+#                  exactly, wildcards are not expanded)
 #        Audience = api://AzureADTokenExchange
 #   4. Note the identity's clientID and the tenantID/subscriptionID of the
 #      target subscription — they go in this manifest.
 #
 # Documentation:
-#   https://docs.upbound.io/concepts/control-planes/configuration/managed-identities/
+#   https://docs.upbound.io/manuals/packages/providers/authentication/#azure-upbound-oidc
 apiVersion: azure.m.upbound.io/v1beta1
 kind: ProviderConfig
 metadata:
