@@ -35,6 +35,7 @@ func (backupAccess) Build(in *input) (built, error) {
 	}
 	models := map[resource.Name]any{
 		keyBackupIdentity: &managedidentityv1beta1.UserAssignedIdentity{
+			Metadata: named(in.azureID(keyBackupIdentity, backupIdentityID(in))),
 			Spec: &managedidentityv1beta1.UserAssignedIdentitySpec{
 				ProviderConfigRef: azureProviderConfig[managedidentityv1beta1.UserAssignedIdentitySpecProviderConfigRef](in),
 				ForProvider: &managedidentityv1beta1.UserAssignedIdentitySpecForProvider{
@@ -95,7 +96,7 @@ func (backupAccess) Build(in *input) (built, error) {
 				},
 			},
 		}),
-		keyBackupRole: roleAssignment(in, "Storage Blob Data Contributor", in.backupGrant),
+		keyBackupRole: roleAssignment(in, keyBackupRole, "Storage Blob Data Contributor", in.backupGrant),
 	}
 	var messages []string
 	if in.backup.foreignAccount() {
@@ -114,6 +115,7 @@ func (backupAccess) Build(in *input) (built, error) {
 		gate(in, models, in.backup.located, locationSet, keyBackupRole),
 		gate(in, models, len(waitsFor) == 0, enumerate(waitsFor),
 			keyBackupIdentity, keyBackupFederation, keyBackupRole, keyBackupSourceRole, keyBackupServiceAccount, keyControllerRestart),
+		gate(in, models, in.resourceGroupID != "", "the network's resource group reports its id", keyBackupIdentity),
 		gate(in, models, in.backupGrant.complete(),
 			"backup-identity reports its principal id and backup-storage-account its id", keyBackupRole),
 		replaceRole(in, models, keyBackupRole, in.backupGrant),
@@ -121,6 +123,15 @@ func (backupAccess) Build(in *input) (built, error) {
 	)
 	resources, err := toComposedResources(in, models)
 	return built{resources: resources, messages: messages}, err
+}
+
+// backupIdentityID is the ID in Azure of the backup's identity, empty while that of
+// its resource group is unknown.
+func backupIdentityID(in *input) string {
+	if in.resourceGroupID == "" {
+		return ""
+	}
+	return in.resourceGroupID + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/" + in.objectName(keyBackupIdentity)
 }
 
 // sourceRole adds the role that lets UXP's controller read the storage account to
@@ -131,6 +142,6 @@ func sourceRole(in *input, models map[resource.Name]any) []string {
 		return []string{fmt.Sprintf("%s: composed once backup.installFrom.storageAccountId has the resource ID of the storage account %s",
 			keyBackupSourceRole, in.backup.restoreFrom.account)}
 	}
-	models[keyBackupSourceRole] = roleAssignment(in, "Storage Blob Data Reader", in.sourceGrant)
+	models[keyBackupSourceRole] = roleAssignment(in, keyBackupSourceRole, "Storage Blob Data Reader", in.sourceGrant)
 	return replaceRole(in, models, keyBackupSourceRole, in.sourceGrant)
 }

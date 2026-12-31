@@ -74,14 +74,43 @@ func k8gbCases() []testCase {
 			xr:       xr(k8gbOn),
 			observed: replacedCluster,
 			expected: list{
-				expect(ipRole, forProvider(exact(obj{
+				identifiedAs(expect(ipRole, forProvider(exact(obj{
+					"name":                         roleName(resourceGroup, "Network Contributor", "principal-2"),
 					"principalId":                  "principal-2",
 					"principalType":                "ServicePrincipal",
 					"roleDefinitionName":           "Network Contributor",
 					"scope":                        resourceGroup,
 					"skipServicePrincipalAadCheck": true,
-				}).(obj))),
+				}).(obj))), roleID(resourceGroup, roleName(resourceGroup, "Network Contributor", "principal-2"))),
 				composes(smallest, k8gb, []ref{release("k8gb"), ipRole}, usages("k8gb-ip-role-release")),
+			},
+		},
+
+		// A new management cluster is to adopt the role that an earlier one made, which the provider finds by its ID in
+		// Azure only. One that is there keeps the ID that it has.
+		{
+			name: "k8gb-provision-again",
+			xr:   xr(merge(k8gbOn, obj{"managementMode": "Provision"})),
+			observed: list{
+				observed("aks", aks, obj{"aks": obj{"identityPrincipalId": "principal-1"}}),
+				observed("k8gb-ip", publicIP, address),
+			},
+			expected: list{
+				identifiedAs(expect(ipRole, merge(
+					obj{"managementPolicies": policies[provision]},
+					forProvider(obj{"name": roleName(resourceGroup, "Network Contributor", "principal-1")}),
+				)), roleID(resourceGroup, roleName(resourceGroup, "Network Contributor", "principal-1"))),
+				composes(smallest, k8gb, []ref{ipRole}, usages("k8gb-ip-role-release")),
+			},
+		},
+		{
+			name: "k8gb-external-name-kept",
+			xr:   xr(k8gbOn),
+			observed: append(slices.Clone(replacedCluster), identifiedAs(
+				observed("k8gb-ip-role", ipRole, merge(roleOn("principal-2", resourceGroup), conditions(isReady, isSynced))),
+				roleID(resourceGroup, "earlier"))),
+			expected: list{
+				identifiedAs(expect(ipRole, forProvider(obj{"name": "earlier"})), roleID(resourceGroup, "earlier")),
 			},
 		},
 

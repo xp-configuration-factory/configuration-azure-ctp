@@ -311,7 +311,7 @@ func addBackupAccess(c *catalog) {
 	c.inAzure("backup-identity", ref{identityType, "my-ctp-backup-identity"}, inResourceGroup(obj{
 		"name":     "my-ctp-backup-identity",
 		"location": "westeurope",
-	}))
+	}), withExternalName(fullResourceGroup+"/providers/Microsoft.ManagedIdentity/userAssignedIdentities/my-ctp-backup-identity"))
 	c.inAzure("backup-federation", ref{federationType, "my-ctp-backup-federation"}, inResourceGroup(obj{
 		"parentIdRef": obj{"name": "my-ctp-backup-identity"},
 		"audience":    list{"api://AzureADTokenExchange"},
@@ -319,15 +319,17 @@ func addBackupAccess(c *catalog) {
 		"subject":     "system:serviceaccount:crossplane-system:upbound-controller-manager",
 	}))
 	c.inAzure("backup-role", ref{roleAssignmentType, "my-ctp-backup-role"}, obj{
+		"name":               roleName(fullStorageAccountID, "Storage Blob Data Contributor", fullBackupPrincipalID),
 		"principalId":        fullBackupPrincipalID,
 		"roleDefinitionName": "Storage Blob Data Contributor",
 		"scope":              fullStorageAccountID,
-	})
+	}, withExternalName(roleID(fullStorageAccountID, roleName(fullStorageAccountID, "Storage Blob Data Contributor", fullBackupPrincipalID))))
 	c.inAzure("backup-source-role", ref{roleAssignmentType, "my-ctp-backup-source-role"}, obj{
+		"name":               roleName(fullSourceAccountID, "Storage Blob Data Reader", fullBackupPrincipalID),
 		"principalId":        fullBackupPrincipalID,
 		"roleDefinitionName": "Storage Blob Data Reader",
 		"scope":              fullSourceAccountID,
-	})
+	}, withExternalName(roleID(fullSourceAccountID, roleName(fullSourceAccountID, "Storage Blob Data Reader", fullBackupPrincipalID))))
 	c.inCluster("backup-sa", "my-ctp-backup-sa", obj{
 		"apiVersion": "v1",
 		"kind":       "ServiceAccount",
@@ -444,12 +446,13 @@ func addK8gb(c *catalog) {
 		"allocationMethod": "Static",
 	}))
 	c.inAzure("k8gb-ip-role", ref{roleAssignmentType, "my-ctp-k8gb-ip-role"}, obj{
+		"name":                         roleName(fullResourceGroup, "Network Contributor", fullClusterPrincipalID),
 		"principalId":                  fullClusterPrincipalID,
 		"principalType":                "ServicePrincipal",
 		"skipServicePrincipalAadCheck": true,
 		"roleDefinitionName":           "Network Contributor",
 		"scope":                        fullResourceGroup,
-	})
+	}, withExternalName(roleID(fullResourceGroup, roleName(fullResourceGroup, "Network Contributor", fullClusterPrincipalID))))
 	c.chart("k8gb-release", "my-ctp-k8gb", "k8gb", "https://www.k8gb.io", obj{
 		"namespace":   "k8gb",
 		"waitTimeout": "8m",

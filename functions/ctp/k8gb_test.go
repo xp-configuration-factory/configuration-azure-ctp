@@ -41,7 +41,7 @@ func TestK8gbRoleWaitsForItsValues(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			rsp := run(t, everything(), options{observed: tc.observed})
-			if diff := cmp.Diff(tc.want, at(rsp, keyK8gbIPRole, "spec", "forProvider")); diff != "" {
+			if diff := cmp.Diff(tc.want, grant(rsp, keyK8gbIPRole)); diff != "" {
 				t.Errorf("role (-want +got):\n%s", diff)
 			}
 			if got := at(rsp, "usage-k8gb-ip-role-release", "kind") != nil; got != (tc.want != nil) {

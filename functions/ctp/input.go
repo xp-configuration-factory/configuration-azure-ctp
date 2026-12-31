@@ -4,6 +4,7 @@ import (
 	"cmp"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/fieldpath"
 	"github.com/crossplane/function-sdk-go/errors"
@@ -20,6 +21,10 @@ const defaultNamespace = "default"
 // management cluster.
 const lookupControlPlanes = "allControlPlanes"
 
+// lookupResourceGroup is the name of the lookup for the resource group that the
+// Network makes.
+const lookupResourceGroup = "networkResourceGroup"
+
 // input is everything a run needs, read once from the request and never
 // changed.
 type input struct {
@@ -35,6 +40,10 @@ type input struct {
 	// What the AKS reports, each empty until it does.
 	clusterName   string
 	runningVMSize string
+
+	// resourceGroupID is the ID in Azure of the resource group that the Network makes,
+	// empty until the provider reports it. It is only read for a backup.
+	resourceGroupID string
 
 	// The next three become part of resources, which keep them: while nothing reports
 	// one any more, it is what the observed resource has.
@@ -131,14 +140,26 @@ func newInput(req *fnv1.RunFunctionRequest) (*input, error) {
 	in.knativeServes = in.knativeInstallable && in.exists(keyKnativeServing) &&
 		hasTrueCondition(observed[keyKnativeServing].Resource.Object, "status.atProvider.manifest.status.conditions", "Ready")
 
+	in.lookups = map[string]*fnv1.ResourceSelector{}
 	if p.license != nil || p.k8gb.enabled {
 		// Every ControlPlane in every namespace. The empty set of labels is
 		// explicit: a selector without any criterion is invalid.
-		in.lookups = map[string]*fnv1.ResourceSelector{lookupControlPlanes: {
+		in.lookups[lookupControlPlanes] = &fnv1.ResourceSelector{
 			ApiVersion: oxr.Resource.GetAPIVersion(),
 			Kind:       oxr.Resource.GetKind(),
 			Match:      &fnv1.ResourceSelector_MatchLabels{MatchLabels: &fnv1.MatchLabels{}},
-		}}
+		}
+	}
+	if p.backup.enabled {
+		in.lookups[lookupResourceGroup] = &fnv1.ResourceSelector{
+			ApiVersion: "azure.m.upbound.io/v1beta1",
+			Kind:       "ResourceGroup",
+			Namespace:  ptr.To(in.namespace),
+			Match:      &fnv1.ResourceSelector_MatchLabels{MatchLabels: &fnv1.MatchLabels{Labels: p.networkLabels()}},
+		}
+	}
+	for _, r := range required[lookupResourceGroup] {
+		in.resourceGroupID = cmp.Or(in.resourceGroupID, stringAt(r.Resource.Object, "status.atProvider.id"))
 	}
 	var controlPlanes []*unstructured.Unstructured
 	for _, r := range required[lookupControlPlanes] {

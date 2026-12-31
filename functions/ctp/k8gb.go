@@ -165,7 +165,7 @@ func k8gbIP(in *input) *networkv1beta1.PublicIP {
 // for the whole resource group, because AKS lists the addresses in it. The group
 // has only what belongs to this control plane.
 func k8gbIPRole(in *input) *authorizationv1beta1.RoleAssignment {
-	r := roleAssignment(in, "Network Contributor", in.k8gbGrant)
+	r := roleAssignment(in, keyK8gbIPRole, "Network Contributor", in.k8gbGrant)
 	r.Spec.ForProvider.PrincipalType = ptr.To("ServicePrincipal")
 	r.Spec.ForProvider.SkipServicePrincipalAadCheck = ptr.To(true)
 	return r

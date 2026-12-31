@@ -35,21 +35,26 @@ your machine, where they read the credential from the environment variable
   Omitting it defaults to `Full` at the XRD (standard lifecycle, not acted on by the
   pipeline), so always set an explicit mode here.
 - Immutable AKS fields (`nodes.vmSize`, `nodes.availabilityZones`) reprovision via
-  the backup + `installFrom` path, not in place. Mind the next section.
+  the backup + `installFrom` path, not in place.
 
 ## Backup and k8gb
 
-Leave `backup` and `k8gb` off here: with either, only the first run works. The Azure
-provider finds the network, the cluster and the storage account again by name. The
-managed identity of a backup, and the role assignments of a backup and of k8gb, it
-finds only by the ID that they got when they were created, and that is lost with the
-bootstrap cluster. A later run, reconcile or decommission, tries to create them again.
-That fails because they exist, and the control plane doesn't become Ready.
+The Azure provider finds most resources again by name. The managed identity of a backup,
+and the role assignments of a backup and of k8gb, it finds only by their Azure ID. The
+composition sets that ID itself: the identity's from the resource group, and a role
+assignment's from its principal, role and scope. So a later run, on a new bootstrap
+cluster, looks for the ones that an earlier run made. The composition tests cover the
+IDs; a second run hasn't been tried on Azure.
 
-To remove such a control plane, delete its resource group. That deletes the backups in
-it too, so copy them elsewhere first if you need them:
+Earlier versions of this package left the names of the role assignments to the provider,
+which made them up. A run can't find those, and Azure refuses a second assignment of the
+same role (`RoleAssignmentExists`), so the control plane doesn't become Ready. Delete them
+once, and the run creates them anew. The scope is the ID of the storage account for a
+backup, that of the one it was restored from for `installFrom`, and that of `<id>-rg` for
+k8gb:
 
-    az group delete -n <id>-rg
+    az role assignment list --scope <scope> -o table --query "[].{role:roleDefinitionName, principal:principalId, id:id}"
+    az role assignment delete --ids <id>
 
 ## Add a control plane
 
@@ -81,6 +86,11 @@ alive with `--skip-control-plane-cleanup` and wait until it drains:
 `.github/workflows/provision.yaml` does this automatically: it polls the
 kept-alive KIND until no managed resources remain (~30-min ceiling). Blunt
 alternative: `az group delete -n <id>-rg`, which deletes the backups too.
+
+With a backup it doesn't drain: the storage account is kept, and Azure doesn't delete
+`<id>-rg` while that is in it, so the workflow fails at its ceiling. Once nothing but the
+resource group is left, copy the backups elsewhere if you need them, and delete it with
+the command above.
 
 ## After a decommission: delete the file
 

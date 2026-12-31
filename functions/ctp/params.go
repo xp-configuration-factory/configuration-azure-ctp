@@ -240,6 +240,11 @@ func k8gbGeoTag(explicit, location, id string) string {
 	return strings.Join([]string{"azure", location, id}, "-")
 }
 
+// networkLabels are the labels of what the Network makes.
+func (p *parameters) networkLabels() map[string]string {
+	return map[string]string{"azure.platform.upbound.io/network-id": p.id}
+}
+
 func (p *parameters) managementPolicies() []string {
 	if policies, ok := modePolicies[p.managementMode]; ok {
 		return policies

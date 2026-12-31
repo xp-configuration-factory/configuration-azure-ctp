@@ -249,7 +249,7 @@ func TestRestoreSource(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			rsp := run(t, tc.parameters, options{observed: tc.observed})
-			if diff := cmp.Diff(tc.role, at(rsp, keyBackupSourceRole, "spec", "forProvider")); diff != "" {
+			if diff := cmp.Diff(tc.role, grant(rsp, keyBackupSourceRole)); diff != "" {
 				t.Errorf("role (-want +got):\n%s", diff)
 			}
 			conditions, _ := status(rsp, "conditions").([]any)

@@ -137,7 +137,12 @@ var fullStatus = map[string]obj{
 
 // fullObserved is the resource as Crossplane reads it back, with this status.
 func fullObserved(key string, status obj) obj {
-	return observedIn(fullNamespace, key, fullResources.get(key).ref, status)
+	r := fullResources.get(key)
+	observed := observedIn(fullNamespace, key, r.ref, status)
+	if external, ok := r.annotations[externalName]; ok {
+		return identifiedAs(observed, external.(string))
+	}
+	return observed
 }
 
 // readBack is the resource with the status that the function reads, if it reads any, and these conditions.

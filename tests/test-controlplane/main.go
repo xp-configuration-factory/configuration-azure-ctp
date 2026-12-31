@@ -50,7 +50,7 @@ func main() {
 type testCase struct {
 	name string
 	xr   obj
-	// extra answers the function's request for all ControlPlanes, as Crossplane would. A copy of the XR in the same
+	// extra answers the function's requests for all ControlPlanes and for the resource group, as Crossplane would. A copy of the XR in the same
 	// namespace among them takes the place of the XR in the render, and what is observed is dropped.
 	extra    list
 	observed list

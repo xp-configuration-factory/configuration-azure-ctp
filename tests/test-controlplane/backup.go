@@ -4,7 +4,7 @@ func backupCases() []testCase {
 	backup := obj{"backup": obj{"enabled": "yes", "location": "mybackup001/uxp-backups"}}
 	cluster := observed("aks", aks, obj{"aks": obj{"oidcUrl": "https://issuer.example.org"}})
 	identity := func(status obj) obj {
-		return observed("backup-identity", ref{identityType, "test-cp-backup-identity"}, status)
+		return observed("backup-identity", backupIdentity, status)
 	}
 	// The chart hands customAnnotations on to the ServiceAccount and to the pods of UXP's controller.
 	withID := func(id string) obj {
@@ -15,14 +15,16 @@ func backupCases() []testCase {
 		// No schedule, no installFrom, and the storage account is where the cluster is. UXP runs and the cluster has its
 		// issuer, but Azure hasn't reported the identity or the account yet.
 		{
-			name: "backup-alone",
-			xr:   xr(backup),
+			name:  "backup-alone",
+			xr:    xr(backup),
+			extra: list{networkGroup},
 			observed: list{
 				cluster,
 				deployedRelease("uxp"),
 			},
 			expected: list{
 				withStatus(composesBackup(), obj{"backup": exact(obj{"enabled": "yes", "containerRef": "mybackup001/uxp-backups"})}),
+				identifiedAs(expect(backupIdentity, obj{}), identityID),
 				expect(ref{accountType, "mybackup001"}, forProvider(obj{"location": "eastus"})),
 				expect(object("backup-sa"), manifest(obj{"metadata": obj{"annotations": exact(obj{})}})),
 				expect(uxp, exactValues(uxpValues(obj{"metering": uxpMetering}))),
@@ -42,7 +44,7 @@ func backupCases() []testCase {
 			expected: list{withStatus(
 				composes(
 					smallest,
-					[]ref{{identityType, "test-cp-backup-identity"}, {federationType, "test-cp-backup-federation"}},
+					[]ref{backupIdentity, {federationType, "test-cp-backup-federation"}},
 					objects("backup-rbac", "backup-rbac-binding", "backup-sa", "controller-restart"),
 				),
 				obj{
@@ -67,7 +69,7 @@ func backupCases() []testCase {
 				observed("backup-container", container, containerIn("mybackup001", "uxp-backups")),
 			},
 			expected: list{
-				annotated(expect(container, forProvider(obj{"storageAccountNameRef": exact(obj{"name": "mybackup001"})})), "uxp-backups"),
+				identifiedAs(expect(container, forProvider(obj{"storageAccountNameRef": exact(obj{"name": "mybackup001"})})), "uxp-backups"),
 				configuredStorage("mybackup001", "uxp-backups"),
 				withStatus(expect(ref{controlPlaneType, "test-xr"}, obj{}), obj{
 					"backup":     exact(obj{"enabled": "yes", "containerRef": "mybackup001/uxp-backups"}),
@@ -84,8 +86,8 @@ func backupCases() []testCase {
 			xr:       xr(backup),
 			observed: movedAccount(cluster, deployedRelease("uxp"), identity(reported(obj{"principalId": "principal-1"}))),
 			expected: list{
-				annotated(expect(ref{accountType, "mybackup001"}, obj{}), "mybackup001"),
-				annotated(expect(container, forProvider(obj{"storageAccountNameRef": exact(obj{"name": "mybackup001"})})), "uxp-backups"),
+				identifiedAs(expect(ref{accountType, "mybackup001"}, obj{}), "mybackup001"),
+				identifiedAs(expect(container, forProvider(obj{"storageAccountNameRef": exact(obj{"name": "mybackup001"})})), "uxp-backups"),
 				configuredStorage("mybackup001", "uxp-backups"),
 				expect(ownRole, forProvider(obj{"scope": accountID("mybackup001")})),
 				withStatus(composesBackup(ownRole), obj{
@@ -101,8 +103,8 @@ func backupCases() []testCase {
 			xr:       xr(set(backup, "backup.location", "mybackup002/uxp-backups")),
 			observed: movedAccount(cluster, deployedRelease("uxp"), identity(reported(obj{"principalId": "principal-1"}))),
 			expected: list{
-				annotated(expect(ref{accountType, "mybackup001"}, obj{}), "mybackup001"),
-				annotated(expect(container, obj{}), "uxp-backups"),
+				identifiedAs(expect(ref{accountType, "mybackup001"}, obj{}), "mybackup001"),
+				identifiedAs(expect(container, obj{}), "uxp-backups"),
 				configuredStorage("mybackup001", "uxp-backups"),
 				expect(ownRole, forProvider(obj{"scope": accountID("mybackup001")})),
 				withStatus(composesBackup(ownRole), obj{
@@ -127,8 +129,8 @@ func backupCases() []testCase {
 				}),
 			},
 			expected: list{
-				annotated(expect(ref{accountType, "mybackup001"}, obj{}), "mybackup002"),
-				annotated(expect(container, forProvider(obj{
+				identifiedAs(expect(ref{accountType, "mybackup001"}, obj{}), "mybackup002"),
+				identifiedAs(expect(container, forProvider(obj{
 					"storageAccountNameRef": exact(obj{"name": "mybackup001", "policy": obj{"resolve": "Always"}}),
 				})), "uxp-other"),
 				configuredStorage("mybackup002", "uxp-other"),
@@ -219,12 +221,53 @@ func backupCases() []testCase {
 			xr:       xr(backup),
 			observed: withAccess(map[string]obj{"backup-identity": replacedIdentity, "backup-role": nil}),
 			expected: list{
-				expect(ownRole, forProvider(exact(obj{
+				identifiedAs(expect(ownRole, forProvider(exact(obj{
+					"name":               roleName(accountID("mybackup001"), "Storage Blob Data Contributor", "principal-2"),
 					"principalId":        "principal-2",
 					"roleDefinitionName": "Storage Blob Data Contributor",
 					"scope":              accountID("mybackup001"),
-				}).(obj))),
+				}).(obj))), roleID(accountID("mybackup001"), roleName(accountID("mybackup001"), "Storage Blob Data Contributor", "principal-2"))),
 				composesBackup(ownRole),
+			},
+		},
+
+		// A new management cluster is to adopt what an earlier one made. The provider finds the identity and the roles by
+		// their IDs in Azure only, so these have to be the external names: first that of the identity, and once that reports
+		// its principal those of the roles, whose names are in the spec too.
+		{
+			name:     "backup-provision-again",
+			xr:       xr(merge(installFrom(otherAccount), obj{"managementMode": "Provision"})),
+			extra:    list{networkGroup},
+			observed: withAccess(map[string]obj{"backup-identity": nil, "backup-role": nil, "backup-source-role": nil}),
+			expected: list{
+				identifiedAs(expect(backupIdentity, obj{"managementPolicies": policies[provision]}), identityID),
+				composesBackup(object("backup-source-config")),
+			},
+		},
+		{
+			name:     "backup-provision-again-roles",
+			xr:       xr(merge(installFrom(otherAccount), obj{"managementMode": "Provision"})),
+			observed: withAccess(map[string]obj{"backup-role": nil, "backup-source-role": nil}),
+			expected: list{
+				identifiedAs(expect(ownRole, forProvider(obj{"name": roleName(accountID("mybackup001"), "Storage Blob Data Contributor", "principal-1")})),
+					roleID(accountID("mybackup001"), roleName(accountID("mybackup001"), "Storage Blob Data Contributor", "principal-1"))),
+				identifiedAs(expect(sourceRole, forProvider(obj{"name": roleName(sourceAccountID, "Storage Blob Data Reader", "principal-1")})),
+					roleID(sourceAccountID, roleName(sourceAccountID, "Storage Blob Data Reader", "principal-1"))),
+				composesBackup(object("backup-source-config"), sourceRole, ownRole),
+			},
+		},
+
+		// The provider made up the names of the roles that an earlier version of the package composed. They keep them:
+		// under another one Azure would refuse the same role.
+		{
+			name:     "backup-external-names-kept",
+			xr:       xr(installFrom(otherAccount)),
+			extra:    list{networkGroup},
+			observed: identified(withAccess(nil), earlierIDs),
+			expected: list{
+				identifiedAs(expect(backupIdentity, obj{}), earlierIDs["backup-identity"]),
+				identifiedAs(expect(ownRole, forProvider(obj{"name": "earlier-1"})), earlierIDs["backup-role"]),
+				identifiedAs(expect(sourceRole, forProvider(obj{"name": "earlier-2"})), earlierIDs["backup-source-role"]),
 			},
 		},
 
@@ -241,6 +284,7 @@ func backupCases() []testCase {
 			expected: list{
 				expect(object("backup-source-config"), manifest(exact(sourceConfig("oldbackup001", "uxp-old")).(obj))),
 				expect(sourceRole, forProvider(exact(obj{
+					"name":               roleName(sourceAccountID, "Storage Blob Data Reader", "principal-1"),
 					"principalId":        "principal-1",
 					"roleDefinitionName": "Storage Blob Data Reader",
 					"scope":              sourceAccountID,
@@ -418,11 +462,6 @@ func movedAccount(more ...any) list {
 	)
 }
 
-// annotated adds the external name to an expectation.
-func annotated(r obj, external string) obj {
-	return merge(r, obj{"metadata": merge(r["metadata"].(obj), obj{"annotations": obj{externalName: external}})})
-}
-
 // configuredStorage expects UXP's BackupConfig to name this container.
 func configuredStorage(account, container string) obj {
 	return expect(object("backup-config"), manifest(obj{"spec": obj{"objectStorage": obj{
@@ -442,6 +481,15 @@ func accountID(name string) string {
 var (
 	sourceAccountID = accountID("oldbackup001")
 	otherAccount    = obj{"location": "oldbackup001/uxp-old", "storageAccountId": sourceAccountID, "name": "old-cp-backup-002"}
+
+	backupIdentity = ref{identityType, "test-cp-backup-identity"}
+	identityID     = "/subscriptions/x/resourceGroups/test-cp-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/test-cp-backup-identity"
+	// earlierIDs are external names that this version wouldn't give, by composition resource name.
+	earlierIDs = map[string]string{
+		"backup-identity":    "/subscriptions/x/resourceGroups/earlier-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/earlier",
+		"backup-role":        roleID(accountID("mybackup001"), "earlier-1"),
+		"backup-source-role": roleID(sourceAccountID, "earlier-2"),
+	}
 
 	ownRole    = ref{roleAssignmentType, "test-cp-backup-role"}
 	sourceRole = ref{roleAssignmentType, "test-cp-backup-source-role"}
@@ -504,7 +552,7 @@ func withAccess(changes map[string]obj) list {
 		observed("aks", aks, ready(obj{"aks": obj{"oidcUrl": "https://issuer.example.org"}})),
 		merge(deployedRelease("uxp"), obj{"spec": uxpValues(obj{"customAnnotations": identityAnnotation("client-1")})}),
 		observed("backup-storage-account", ref{accountType, "mybackup001"}, ready(reported(obj{"id": accountID("mybackup001")}))),
-		observed("backup-identity", ref{identityType, "test-cp-backup-identity"},
+		observed("backup-identity", backupIdentity,
 			ready(reported(obj{"clientId": "client-1", "principalId": "principal-1"}))),
 		observed("backup-federation", ref{federationType, "test-cp-backup-federation"}, ready(nil)),
 		observed("controller-restart", object("controller-restart"), ready(nil)),
@@ -520,6 +568,19 @@ func withAccess(changes map[string]obj) list {
 			continue
 		}
 		out = append(out, merge(r.(obj), change))
+	}
+	return out
+}
+
+// identified has these external names on what is observed, by composition resource name.
+func identified(observed list, ids map[string]string) list {
+	out := make(list, 0, len(observed))
+	for _, r := range observed {
+		r := r.(obj)
+		if id, ok := ids[keyOf(r)]; ok {
+			r = identifiedAs(r, id)
+		}
+		out = append(out, r)
 	}
 	return out
 }
@@ -548,7 +609,7 @@ func composesBackup(more ...ref) obj {
 		[]ref{
 			{accountType, "mybackup001"},
 			{containerType, "test-cp-backup-container"},
-			{identityType, "test-cp-backup-identity"},
+			backupIdentity,
 			{federationType, "test-cp-backup-federation"},
 		},
 		objects("backup-config", "backup-rbac", "backup-rbac-binding", "backup-sa", "controller-restart"),

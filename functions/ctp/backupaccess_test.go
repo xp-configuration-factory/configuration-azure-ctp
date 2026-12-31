@@ -38,7 +38,7 @@ func TestBackupRoleWaitsForItsValues(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			rsp := run(t, everything(), options{observed: tc.observed})
-			if diff := cmp.Diff(tc.want, at(rsp, keyBackupRole, "spec", "forProvider")); diff != "" {
+			if diff := cmp.Diff(tc.want, grant(rsp, keyBackupRole)); diff != "" {
 				t.Errorf("role (-want +got):\n%s", diff)
 			}
 		})

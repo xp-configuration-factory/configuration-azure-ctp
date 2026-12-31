@@ -560,9 +560,7 @@ Each control plane's lifecycle is driven by its own
   control plane. With the deterministic `id`, a run finds the Azure resources of an
   earlier one by name, reconciles them to the XR, and orphans them on teardown. State
   lives in the persistent Azure resources and their naming, not in the bootstrap, so
-  the next run re-adopts by `id` and applies any changes. For a control plane with a
-  backup or k8gb this doesn't work yet, see
-  [`controlplanes/README.md`](controlplanes/README.md#backup-and-k8gb).
+  the next run re-adopts by `id` and applies any changes.
 - `ObserveOnly`: adopt and watch without changing anything in Azure (safe take-over),
   also orphaned on teardown.
 - `Deprovision`: the pipeline's explicit decommission signal - adopt and delete

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/testing/protocmp"
+	"k8s.io/utils/ptr"
 
 	"github.com/crossplane/function-sdk-go/logging"
 	fnv1 "github.com/crossplane/function-sdk-go/proto/v1"
@@ -21,6 +22,7 @@ type obj = map[string]any
 const (
 	secretName    = "uxp-license"
 	resourceGroup = "/subscriptions/s/resourceGroups/my-ctp-rg"
+	identityID    = resourceGroup + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/my-ctp-backup-identity"
 	ownAccount    = resourceGroup + "/providers/Microsoft.Storage/storageAccounts/myctpbackups"
 	sourceAccount = "/subscriptions/other/resourceGroups/old-ctp-rg/providers/Microsoft.Storage/storageAccounts/oldbackups"
 )
@@ -141,6 +143,16 @@ func containerIn(account, container string) obj {
 
 type observations map[resource.Name]obj
 
+// externalNames are the IDs that Azure gave the resources which the provider doesn't
+// find by name. An earlier version of the package made the roles, so the provider
+// chose their names.
+var externalNames = map[resource.Name]string{
+	keyBackupIdentity:   identityID,
+	keyBackupRole:       ownAccount + "/providers/Microsoft.Authorization/roleAssignments/made-up-1",
+	keyBackupSourceRole: sourceAccount + "/providers/Microsoft.Authorization/roleAssignments/made-up-2",
+	keyK8gbIPRole:       resourceGroup + "/providers/Microsoft.Authorization/roleAssignments/made-up-3",
+}
+
 // settled is every resource that isn't a Usage, there and ready.
 func settled() observations {
 	p := &parameters{id: "my-ctp", backup: backupParameters{location: blobContainer{"myctpbackups", "uxp"}}}
@@ -149,12 +161,11 @@ func settled() observations {
 		id, _ := p.identityOf(key)
 		status := reports(key)
 		status["conditions"] = []any{condition("Synced", "True"), condition("Ready", "True")}
-		out[key] = obj{
-			"apiVersion": id.apiVersion,
-			"kind":       id.kind,
-			"metadata":   obj{"name": id.name, "namespace": "platform"},
-			"status":     status,
+		metadata := obj{"name": id.name, "namespace": "platform"}
+		if external, ok := externalNames[key]; ok {
+			metadata["annotations"] = obj{externalNameAnnotation: external}
 		}
+		out[key] = obj{"apiVersion": id.apiVersion, "kind": id.kind, "metadata": metadata, "status": status}
 	}
 	return out
 }
@@ -175,6 +186,8 @@ type options struct {
 	xr       obj // instead of one with the parameters
 	observed observations
 	peers    []obj
+	// noResourceGroup is before the Network has made its resource group.
+	noResourceGroup bool
 }
 
 func requestFor(t *testing.T, parameters obj, o options) *fnv1.RunFunctionRequest {
@@ -186,12 +199,20 @@ func requestFor(t *testing.T, parameters obj, o options) *fnv1.RunFunctionReques
 	for key, r := range o.observed {
 		req.Observed.Resources[string(key)] = protoResource(t, r)
 	}
+	req.RequiredResources = map[string]*fnv1.Resources{}
+	if !o.noResourceGroup {
+		req.RequiredResources[lookupResourceGroup] = &fnv1.Resources{Items: []*fnv1.Resource{protoResource(t, obj{
+			"apiVersion": "azure.m.upbound.io/v1beta1", "kind": "ResourceGroup",
+			"metadata": obj{"name": "my-ctp-rg", "namespace": "platform"},
+			"status":   obj{"atProvider": obj{"id": resourceGroup}},
+		})}}
+	}
 	if o.peers != nil {
 		found := &fnv1.Resources{}
 		for _, p := range o.peers {
 			found.Items = append(found.Items, protoResource(t, p))
 		}
-		req.RequiredResources = map[string]*fnv1.Resources{lookupControlPlanes: found}
+		req.RequiredResources[lookupControlPlanes] = found
 	}
 	return req
 }
@@ -253,6 +274,16 @@ func dig(v any, path ...string) any {
 
 func annotation(rsp *fnv1.RunFunctionResponse, key resource.Name, name string) any {
 	return at(rsp, key, "metadata", "annotations", name)
+}
+
+// grant is what the RoleAssignment key grants, or nil without one. Its name in Azure
+// isn't part of it, see TestAzureIDs.
+func grant(rsp *fnv1.RunFunctionResponse, key resource.Name) any {
+	forProvider, ok := at(rsp, key, "spec", "forProvider").(obj)
+	if !ok {
+		return nil
+	}
+	return with(forProvider, obj{"name": nil})
 }
 
 // Every resource is composed, with the identity that names.go gives it, in the
@@ -319,6 +350,9 @@ func TestExternalNames(t *testing.T) {
 		string(keyBackupStorageAccount): "myctpbackups",
 		string(keyBackupContainer):      "uxp",
 	}
+	for key, external := range externalNames {
+		want[string(key)] = external
+	}
 	rsp := run(t, everything(), options{observed: settled()})
 	got := map[string]any{}
 	for name := range rsp.GetDesired().GetResources() {
@@ -378,6 +412,11 @@ func TestGateMessages(t *testing.T) {
 			parameters: everything(),
 			o:          options{observed: settled().but(keyBackupStorageAccount, obj{}).but(keyBackupRole, nil)},
 			want:       []string{backupRole},
+		},
+		"NoResourceGroup": {
+			parameters: everything(),
+			o:          options{observed: settled().but(keyBackupIdentity, nil), noResourceGroup: true},
+			want:       []string{"backup-identity: composed once the network's resource group reports its id"},
 		},
 		"KnativeWaitsForItsOperator": {
 			parameters: everything(),
@@ -498,23 +537,43 @@ func TestStatusCreated(t *testing.T) {
 	}
 }
 
-// The lookup is asked for only where something reads it. Its set of labels is
-// empty but there: without any criterion Crossplane refuses the selector.
-func TestLookup(t *testing.T) {
-	want := &fnv1.Requirements{Resources: map[string]*fnv1.ResourceSelector{"allControlPlanes": {
+// A lookup is asked for only where something reads it. The set of labels for the
+// ControlPlanes is empty but there: without any criterion Crossplane refuses the
+// selector.
+func TestLookups(t *testing.T) {
+	controlPlanes := &fnv1.ResourceSelector{
 		ApiVersion: "azure.platform.upbound.io/v1alpha1",
 		Kind:       "ControlPlane",
 		Match:      &fnv1.ResourceSelector_MatchLabels{MatchLabels: &fnv1.MatchLabels{}},
-	}}}
+	}
+	group := &fnv1.ResourceSelector{
+		ApiVersion: "azure.m.upbound.io/v1beta1",
+		Kind:       "ResourceGroup",
+		Namespace:  ptr.To("platform"),
+		Match: &fnv1.ResourceSelector_MatchLabels{MatchLabels: &fnv1.MatchLabels{
+			Labels: map[string]string{"azure.platform.upbound.io/network-id": "my-ctp"},
+		}},
+	}
+	requirements := func(selectors map[string]*fnv1.ResourceSelector) *fnv1.Requirements {
+		return &fnv1.Requirements{Resources: selectors}
+	}
+	want := requirements(map[string]*fnv1.ResourceSelector{"allControlPlanes": controlPlanes})
+	off := obj{"enabled": "no"}
 	cases := map[string]struct {
 		changes obj
 		want    *fnv1.Requirements
 	}{
-		"LicenseAndK8gb": {obj{}, want},
-		"License":        {obj{"k8gb": nil}, want},
-		"K8gb":           {obj{"license": nil}, want},
-		"K8gbOff":        {obj{"license": nil, "k8gb": obj{"enabled": "no"}}, nil},
-		"Neither":        {obj{"license": nil, "k8gb": nil}, nil},
+		"All": {obj{}, requirements(map[string]*fnv1.ResourceSelector{
+			"allControlPlanes": controlPlanes, "networkResourceGroup": group,
+		})},
+		"LicenseAndK8gb": {obj{"backup": nil}, want},
+		"License":        {obj{"backup": nil, "k8gb": nil}, want},
+		"K8gb":           {obj{"backup": nil, "license": nil}, want},
+		"Backup": {obj{"license": nil, "k8gb": nil}, requirements(map[string]*fnv1.ResourceSelector{
+			"networkResourceGroup": group,
+		})},
+		"Off":  {obj{"license": nil, "k8gb": off, "backup": off}, nil},
+		"None": {obj{"license": nil, "k8gb": nil, "backup": nil}, nil},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

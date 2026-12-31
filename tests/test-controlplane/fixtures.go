@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 type (
@@ -142,6 +144,36 @@ func observedIn(namespace, key string, r ref, status obj) obj {
 		"metadata":   obj{"name": r.name, "namespace": namespace, "annotations": obj{resourceName: key}},
 		"status":     status,
 	}
+}
+
+// identifiedAs is an observed resource, or an expectation, with this external name.
+func identifiedAs(r obj, external string) obj {
+	metadata := r["metadata"].(obj)
+	annotations, _ := metadata["annotations"].(obj)
+	return merge(r, obj{"metadata": merge(metadata, obj{"annotations": merge(annotations, obj{externalName: external})})})
+}
+
+// networkGroup is the resource group that the Network of test-cp made, as the function finds it by its label.
+var networkGroup = obj{
+	"apiVersion": "azure.m.upbound.io/v1beta1",
+	"kind":       "ResourceGroup",
+	"metadata": obj{
+		"name":      "test-cp-rg",
+		"namespace": "default",
+		"labels":    obj{"azure.platform.upbound.io/network-id": "test-cp"},
+	},
+	"status": obj{"atProvider": obj{"id": "/subscriptions/x/resourceGroups/test-cp-rg"}},
+}
+
+// roleID is the ID in Azure of the role assignment with this name.
+func roleID(scope, name string) string {
+	return scope + "/providers/Microsoft.Authorization/roleAssignments/" + name
+}
+
+// roleName is the name in Azure that the function gives a role assignment, so that a later run finds it: a UUID, version
+// 5, in the namespace for URLs.
+func roleName(scope, role, principal string) string {
+	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(strings.ToLower(scope+"|"+role+"|"+principal))).String()
 }
 
 // deployed is the status of a Helm release that is installed.
