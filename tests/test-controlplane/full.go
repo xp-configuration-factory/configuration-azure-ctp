@@ -231,15 +231,6 @@ func wholeFull(key string, opts ...option) obj {
 	return exactResource(r.ref, fullNamespace, r.annotations, r.spec)
 }
 
-// markedReady is what the function does with a release once it is deployed.
-var markedReady = withAnnotation("crossplane.io/ready", "True")
-
-// The releases that it does that with: all but the VPA's.
-var releasesMarkedReady = []string{
-	"uxp-release", "certmanager-release", "envoy-gateway-release", "argocd-release", "knative-operator-release",
-	"k8gb-release",
-}
-
 // feature is a feature of UXP: the argument that switches it on, and the capability in UXP's configuration.
 type feature struct{ arg, capability string }
 
@@ -276,15 +267,12 @@ func wholeFirst() list {
 	return out
 }
 
-// wholeAll expects these resources in this mode, in a control plane that has the identity of the backups, these UXP
-// features and these releases deployed.
-func wholeAll(m mode, keys, deployed []string, features ...feature) list {
+// wholeAll expects these resources in this mode, in a control plane that has the identity of the backups and these UXP
+// features.
+func wholeAll(m mode, keys []string, features ...feature) list {
 	out := make(list, 0, len(keys))
 	for _, key := range keys {
 		opts := []option{in(m)}
-		if slices.Contains(deployed, key) {
-			opts = append(opts, markedReady)
-		}
 		switch key {
 		case "uxp-release":
 			opts = append(opts, withArgs(features...), withBackupIdentity)
@@ -401,17 +389,13 @@ var (
 // --- The cases ---
 
 // gateClosed is settled, then the resource key has this status instead. Crossplane deletes what drops out of the render,
-// so nothing may: every resource stays, as it is. Only a release that isn't deployed is no longer marked as ready.
+// so nothing may: every resource stays, as it is.
 func gateClosed(name, key string, reported obj, ready string, status obj) testCase {
-	marked := releasesMarkedReady
-	if fullResources.get(key).resourceType == releaseType {
-		marked = slices.DeleteFunc(slices.Clone(marked), func(release string) bool { return release == key })
-	}
 	return testCase{
 		name:     name,
 		xr:       settledXR(nil),
 		observed: settledExcept(key, reported),
-		expected: append(list{composesFull(fullResources.keys, ready, status)}, wholeAll(full, fullResources.keys, marked, vpa, knative)...),
+		expected: append(list{composesFull(fullResources.keys, ready, status)}, wholeAll(full, fullResources.keys, vpa, knative)...),
 	}
 }
 
@@ -445,7 +429,7 @@ func locationTakenOut() testCase {
 						"What is composed of the backup stays and uses myctpbackups/uxp-nightly, but a part that is missing "+
 						"isn't composed. Set the location to myctpbackups/uxp-nightly to keep this storage.")),
 			})),
-		}, wholeAll(full, fullResources.keys, releasesMarkedReady, vpa, knative)...),
+		}, wholeAll(full, fullResources.keys, vpa, knative)...),
 	}
 }
 
@@ -462,7 +446,7 @@ func locationChanged() testCase {
 				"conditions": append(slices.Clone(settledStatus["conditions"].(list)),
 					locationImmutable("myctpbackups/uxp-nightly", "newctpbackups/uxp-hourly")),
 			})),
-		}, wholeAll(full, fullResources.keys, releasesMarkedReady, vpa, knative)...),
+		}, wholeAll(full, fullResources.keys, vpa, knative)...),
 	}
 }
 
@@ -484,7 +468,7 @@ func switchedOff() testCase {
 				"knative":                        off,
 				"k8gb":                           off,
 			})),
-			wholeFull("uxp-release", markedReady),
+			wholeFull("uxp-release"),
 		},
 	}
 }
@@ -498,8 +482,7 @@ func fullCases() []testCase {
 			expected: append(list{composesFull(atFirst, "False", fullFirstStatus)}, wholeFirst()...),
 		},
 
-		// Every resource but the Restore. Knative Serving isn't ready yet, so UXP doesn't use it. k8gb's release isn't
-		// there yet, so it isn't marked.
+		// Every resource but the Restore. Knative Serving isn't ready yet, so UXP doesn't use it.
 		{
 			name:     "full-gates-open-provision",
 			xr:       fullXR(obj{"managementMode": "Provision"}),
@@ -509,10 +492,7 @@ func fullCases() []testCase {
 					"resources":  obj{"total": 14, "synced": 3, "ready": 2, "syncedAndReady": 1},
 					"conditions": list{waiting(1, 14)},
 				})),
-			}, wholeAll(provision, allButRestore, []string{
-				"uxp-release", "certmanager-release", "envoy-gateway-release", "argocd-release",
-				"knative-operator-release",
-			}, vpa)...),
+			}, wholeAll(provision, allButRestore, vpa)...),
 		},
 
 		// All is there: every resource once more, and the status.
@@ -522,7 +502,7 @@ func fullCases() []testCase {
 			observed: settled(),
 			expected: append(list{
 				composesFull(fullResources.keys, "True", settledStatus),
-			}, wholeAll(full, fullResources.keys, releasesMarkedReady, vpa, knative)...),
+			}, wholeAll(full, fullResources.keys, vpa, knative)...),
 		},
 
 		// The last one. Nothing updates the Restore or deletes it with its Object.
@@ -544,7 +524,7 @@ func fullCases() []testCase {
 					"resources": obj{"total": 54, "synced": 54, "ready": 54, "syncedAndReady": 54},
 					"k8gb":      merge(noDelegation, obj{"coreDNSEndpoint": "lb.example.org"}),
 				})),
-			}, wholeAll(observeOnly, fullResources.keys, releasesMarkedReady, vpa, knative)...),
+			}, wholeAll(observeOnly, fullResources.keys, vpa, knative)...),
 		},
 		{
 			name:     "full-deprovision",
@@ -552,7 +532,7 @@ func fullCases() []testCase {
 			observed: settled(),
 			expected: append(list{
 				composesFull(allButRestore, "True", settledStatus),
-			}, wholeAll(deprovision, allButRestore, releasesMarkedReady, vpa, knative)...),
+			}, wholeAll(deprovision, allButRestore, vpa, knative)...),
 		},
 
 		// What closes a gate.
@@ -563,6 +543,8 @@ func fullCases() []testCase {
 		releaseFailed("full-vpa-failed", "vpa-release", oneNotReady),
 		releaseFailed("full-argocd-failed", "argocd-release", oneNotReady),
 		releaseFailed("full-k8gb-failed", "k8gb-release", oneNotReady),
+		// Deployed isn't ready: provider-helm also wants the release to match its spec.
+		gateClosed("full-release-not-ready", "certmanager-release", merge(deployed, conditions(notReady, isSynced)), "False", oneNotReady),
 		notReadyAnyMore("full-license-not-ready", "uxp-license"),
 		notReadyAnyMore("full-knative-not-serving", "knative-serving-cr"),
 		notReadyAnyMore("full-k8gb-role-not-ready", "k8gb-ip-role"),
