@@ -8,13 +8,16 @@ import (
 )
 
 // The role needs two values that Azure assigns, and one that is there keeps its
-// own. Its Usage names it, so it comes and goes with it.
+// own. For another value it goes. Its Usage would keep it, so it comes and goes with
+// it.
 func TestK8gbRoleWaitsForItsValues(t *testing.T) {
 	granted := obj{
 		"principalId": "cluster-principal", "principalType": "ServicePrincipal", "skipServicePrincipalAadCheck": true,
 		"roleDefinitionName": "Network Contributor", "scope": resourceGroup,
 	}
 	noID := obj{"atProvider": obj{"ipAddress": "203.0.113.7"}}
+	newPrincipal := obj{"aks": obj{"identityPrincipalId": "new"}}
+	newGroup := obj{"atProvider": obj{"id": "/subscriptions/s/resourceGroups/new/providers/x"}}
 	first, there := settled().but(keyK8gbIPRole, nil), installed(t)
 	cases := map[string]struct {
 		observed observations
@@ -25,15 +28,14 @@ func TestK8gbRoleWaitsForItsValues(t *testing.T) {
 		"NoID":        {first.but(keyK8gbIP, noID), nil},
 		"NotCreated":  {first.but(keyK8gbIP, nil), nil},
 
-		"InstalledNoPrincipal": {there.but(keyCluster, obj{}), granted},
-		"InstalledNoID":        {there.but(keyK8gbIP, noID), granted},
-		"InstalledNeither":     {there.but(keyCluster, obj{}).but(keyK8gbIP, nil), granted},
-		"InstalledNewPrincipal": {
-			there.but(keyCluster, obj{"aks": obj{"identityPrincipalId": "new"}}), with(granted, obj{"principalId": "new"}),
-		},
-		"InstalledNewGroup": {
-			there.but(keyK8gbIP, obj{"atProvider": obj{"id": "/subscriptions/s/resourceGroups/new/providers/x"}}),
-			with(granted, obj{"scope": "/subscriptions/s/resourceGroups/new"}),
+		"InstalledNoPrincipal":   {there.but(keyCluster, obj{}), granted},
+		"InstalledNoID":          {there.but(keyK8gbIP, noID), granted},
+		"InstalledNeither":       {there.but(keyCluster, obj{}).but(keyK8gbIP, nil), granted},
+		"InstalledNewPrincipal":  {there.but(keyCluster, newPrincipal), nil},
+		"ThenGoneOnNewPrincipal": {there.but(keyCluster, newPrincipal).but(keyK8gbIPRole, nil), with(granted, obj{"principalId": "new"})},
+		"InstalledNewGroup":      {there.but(keyK8gbIP, newGroup), nil},
+		"ThenGoneOnNewGroup": {
+			there.but(keyK8gbIP, newGroup).but(keyK8gbIPRole, nil), with(granted, obj{"scope": "/subscriptions/s/resourceGroups/new"}),
 		},
 	}
 	for name, tc := range cases {
@@ -49,14 +51,18 @@ func TestK8gbRoleWaitsForItsValues(t *testing.T) {
 	}
 }
 
-// A release that is there stays, whatever becomes of the role.
+// The role has to be for the cluster's identity. A release that is there stays,
+// whatever becomes of the role.
 func TestK8gbReleaseWaitsForTheRole(t *testing.T) {
 	notReady := obj{"conditions": []any{condition("Synced", "True"), condition("Ready", "False")}}
+	forAnother := with(settled()[keyK8gbIPRole]["status"].(obj), obj{"atProvider": obj{"principalId": "before", "scope": resourceGroup}})
 	cases := map[string]struct {
 		observed observations
 		want     bool
 	}{
 		"RoleReady":                   {settled().but(keyK8gbRelease, nil), true},
+		"RoleReadyForAnother":         {settled().but(keyK8gbRelease, nil).but(keyK8gbIPRole, forAnother), false},
+		"InstalledAndRoleForAnother":  {settled().but(keyK8gbIPRole, forAnother), true},
 		"RoleNotReady":                {settled().but(keyK8gbRelease, nil).but(keyK8gbIPRole, notReady), false},
 		"NoRole":                      {settled().but(keyK8gbRelease, nil).but(keyK8gbIPRole, nil), false},
 		"InstalledAndRoleNotReady":    {settled().but(keyK8gbIPRole, notReady), true},

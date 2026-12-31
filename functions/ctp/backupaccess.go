@@ -116,6 +116,7 @@ func (backupAccess) Build(in *input) (built, error) {
 			keyBackupIdentity, keyBackupFederation, keyBackupRole, keyBackupSourceRole, keyBackupServiceAccount, keyControllerRestart),
 		gate(in, models, in.backupGrant.complete(),
 			"backup-identity reports its principal id and backup-storage-account its id", keyBackupRole),
+		replaceRole(in, models, keyBackupRole, in.backupGrant),
 		gate(in, models, in.sourceGrant.principalID != "", "backup-identity reports its principal id", keyBackupSourceRole),
 	)
 	resources, err := toComposedResources(in, models)
@@ -125,17 +126,11 @@ func (backupAccess) Build(in *input) (built, error) {
 // sourceRole adds the role that lets UXP's controller read the storage account to
 // restore from, which is none of this control plane's. It has no business writing
 // there. Where nothing says where the account is, there is no role.
-//
-// Azure can't change a role assignment, so one for another account or identity goes
-// first. The next run composes the right one.
 func sourceRole(in *input, models map[resource.Name]any) []string {
-	switch there := in.assigned(keyBackupSourceRole); {
-	case in.sourceGrant.scope == "":
+	if in.sourceGrant.scope == "" {
 		return []string{fmt.Sprintf("%s: composed once backup.installFrom.storageAccountId has the resource ID of the storage account %s",
 			keyBackupSourceRole, in.backup.restoreFrom.account)}
-	case there.scope != "" && !there.same(in.sourceGrant):
-		return []string{fmt.Sprintf("%s: composed for %s once the one for %s is deleted", keyBackupSourceRole, in.sourceGrant.scope, there.scope)}
 	}
 	models[keyBackupSourceRole] = roleAssignment(in, "Storage Blob Data Reader", in.sourceGrant)
-	return nil
+	return replaceRole(in, models, keyBackupSourceRole, in.sourceGrant)
 }

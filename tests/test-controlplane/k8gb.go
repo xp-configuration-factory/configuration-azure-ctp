@@ -25,6 +25,18 @@ func k8gbCases() []testCase {
 			usages("k8gb-aks", "k8gb-coredns-aks", "k8gb-ip-release"),
 		)
 
+		resourceGroup = "/subscriptions/x/resourceGroups/test-cp-rg"
+		address       = obj{"atProvider": obj{
+			"ipAddress": "20.1.2.3",
+			"id":        resourceGroup + "/providers/Microsoft.Network/publicIPAddresses/test-cp-k8gb-ip",
+		}}
+		// replacedCluster runs k8gb, and has another identity than it had.
+		replacedCluster = list{
+			observed("aks", aks, obj{"aks": obj{"identityPrincipalId": "principal-2"}}),
+			observed("k8gb-ip", publicIP, address),
+			deployedRelease("k8gb"),
+		}
+
 		// There is no glue in it.
 		noDelegation = obj{"k8gb": exact(obj{
 			"enabled": "yes",
@@ -39,15 +51,37 @@ func k8gbCases() []testCase {
 			xr:   xr(k8gbOn),
 			observed: list{
 				observed("aks", aks, obj{"aks": obj{"identityPrincipalId": "principal"}}),
-				observed("k8gb-ip", publicIP, obj{"atProvider": obj{
-					"ipAddress": "20.1.2.3",
-					"id": "/subscriptions/x/resourceGroups/test-cp-rg/providers/Microsoft.Network/" +
-						"publicIPAddresses/test-cp-k8gb-ip",
-				}}),
+				observed("k8gb-ip", publicIP, address),
 				observed("k8gb-ip-role", ipRole, conditions(notReady, isSynced)),
 			},
 			expected: list{
 				withStatus(composes(smallest, k8gb, []ref{ipRole}, usages("k8gb-ip-role-release")), noDelegation),
+			},
+		},
+
+		// The cluster has another identity than the role. Azure can't change the role, so it goes, and its Usage with it,
+		// which would keep it for as long as the release is there. The release stays. Once the role is gone, one for the new
+		// identity is composed.
+		{
+			name: "k8gb-role-for-replaced-identity",
+			xr:   xr(k8gbOn),
+			observed: append(replacedCluster,
+				observed("k8gb-ip-role", ipRole, merge(roleOn("principal-1", resourceGroup), conditions(isReady, isSynced)))),
+			expected: list{composes(smallest, k8gb, []ref{release("k8gb")})},
+		},
+		{
+			name:     "k8gb-role-gone",
+			xr:       xr(k8gbOn),
+			observed: replacedCluster,
+			expected: list{
+				expect(ipRole, forProvider(exact(obj{
+					"principalId":                  "principal-2",
+					"principalType":                "ServicePrincipal",
+					"roleDefinitionName":           "Network Contributor",
+					"scope":                        resourceGroup,
+					"skipServicePrincipalAadCheck": true,
+				}).(obj))),
+				composes(smallest, k8gb, []ref{release("k8gb"), ipRole}, usages("k8gb-ip-role-release")),
 			},
 		},
 

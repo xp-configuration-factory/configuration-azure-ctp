@@ -116,6 +116,7 @@ var fullStatus = map[string]obj{
 		"ipAddress": "203.0.113.10",
 		"id":        fullResourceGroup + "/providers/Microsoft.Network/publicIPAddresses/my-ctp-k8gb-ip",
 	}},
+	"k8gb-ip-role": roleOn(fullClusterPrincipalID, fullResourceGroup),
 	"backup-identity": {"atProvider": obj{
 		"clientId":    fullBackupClientID,
 		"principalId": fullBackupPrincipalID,

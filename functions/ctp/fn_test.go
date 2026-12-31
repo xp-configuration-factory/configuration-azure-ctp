@@ -109,6 +109,8 @@ func reports(key resource.Name) obj {
 			"ipAddress": "203.0.113.7",
 			"id":        resourceGroup + "/providers/Microsoft.Network/publicIPAddresses/my-ctp-k8gb-ip",
 		}}
+	case keyK8gbIPRole:
+		return obj{"atProvider": obj{"principalId": "cluster-principal", "scope": resourceGroup}}
 	case keyK8gbCoreDNS:
 		return manifest(obj{"status": obj{"loadBalancer": obj{"ingress": []any{obj{"ip": "203.0.113.7"}}}}})
 	}

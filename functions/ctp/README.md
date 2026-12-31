@@ -38,8 +38,10 @@ A component depends only on the input, never on another component, so the order 
   delete that when it goes.
 - A `RoleAssignment` has no references. It waits until the ids that it needs are in the status of other resources (`roleGrant` in
   `models.go`).
-- Azure can't change a role assignment. When `backup.installFrom` names another storage account, `backup-source-role` is left out,
-  so that Crossplane deletes it, and then composed again for the new account (`backupaccess.go`).
+- Azure can't change a role assignment, and the provider refuses to. While a `RoleAssignment` is for another principal or scope than
+  it should be, it is left out, so that Crossplane deletes it, and then composed again for the right one (`replaceRole` in
+  `models.go`). A `Usage` of it has to be left out with it, or the role stays. In the mode `Provision` the old role assignment stays
+  in Azure.
 - A restore overwrites what is in the cluster, so it happens once. The `Object` of the `Restore` may create it, and only observes
   once there was one (`restore.go`).
 - Two values of the status are also inputs. The other `ControlPlane`s read `status.controlplane.license` to decide whose license a

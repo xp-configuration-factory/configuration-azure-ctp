@@ -206,6 +206,28 @@ func backupCases() []testCase {
 			},
 		},
 
+		// The identity was made anew, so it has another principal. The role is still for the one before, and Azure can't
+		// change it, so it goes. Once it is gone, one for the new principal is composed.
+		{
+			name:     "backup-role-for-replaced-identity",
+			xr:       xr(backup),
+			observed: withAccess(map[string]obj{"backup-identity": replacedIdentity}),
+			expected: list{composesBackup()},
+		},
+		{
+			name:     "backup-role-gone",
+			xr:       xr(backup),
+			observed: withAccess(map[string]obj{"backup-identity": replacedIdentity, "backup-role": nil}),
+			expected: list{
+				expect(ownRole, forProvider(exact(obj{
+					"principalId":        "principal-2",
+					"roleDefinitionName": "Storage Blob Data Contributor",
+					"scope":              accountID("mybackup001"),
+				}).(obj))),
+				composesBackup(ownRole),
+			},
+		},
+
 		// The backup of another control plane. Its container gets a BackupConfig of its own, and UXP may only read its
 		// storage account. The Restore waits until UXP can.
 		{
@@ -421,8 +443,11 @@ var (
 	sourceAccountID = accountID("oldbackup001")
 	otherAccount    = obj{"location": "oldbackup001/uxp-old", "storageAccountId": sourceAccountID, "name": "old-cp-backup-002"}
 
-	ownRole       = ref{roleAssignmentType, "test-cp-backup-role"}
-	sourceRole    = ref{roleAssignmentType, "test-cp-backup-source-role"}
+	ownRole    = ref{roleAssignmentType, "test-cp-backup-role"}
+	sourceRole = ref{roleAssignmentType, "test-cp-backup-source-role"}
+	// replacedIdentity is the backup's identity in withAccess, made anew.
+	replacedIdentity = obj{"status": merge(reported(obj{"clientId": "client-2", "principalId": "principal-2"}), conditions(isReady, isSynced))}
+
 	restoreObject = object("backup-restore")
 	container     = ref{containerType, "test-cp-backup-container"}
 

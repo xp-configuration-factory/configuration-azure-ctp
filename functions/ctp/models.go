@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"fmt"
 	"strings"
 
 	"k8s.io/utils/ptr"
@@ -96,6 +97,8 @@ type roleGrant struct{ principalID, scope string }
 
 func (g roleGrant) complete() bool { return g.principalID != "" && g.scope != "" }
 
+func (g roleGrant) String() string { return "principal " + g.principalID + " on " + g.scope }
+
 // lastingGrant fills in what is missing in reported from the RoleAssignment key, if
 // that is there. With another principal or scope it would be another one.
 func (in *input) lastingGrant(key resource.Name, reported roleGrant) roleGrant {
@@ -117,6 +120,22 @@ func (in *input) assigned(key resource.Name) roleGrant {
 // same compares without regard to case, as Azure does.
 func (g roleGrant) same(other roleGrant) bool {
 	return strings.EqualFold(g.principalID, other.principalID) && strings.EqualFold(g.scope, other.scope)
+}
+
+// replaceRole takes the RoleAssignment key out of models while the one that is there is
+// for another principal or scope than wanted. Azure can't change a role assignment, and
+// the provider refuses to. So Crossplane deletes that one, and the next run composes the
+// right one.
+//
+// It stays while one of the four values is unknown: it may be the right one. In mode
+// ObserveOnly it stays too, because nothing would create another.
+func replaceRole(in *input, models map[resource.Name]any, key resource.Name, wanted roleGrant) []string {
+	there := in.assigned(key)
+	if in.managementMode == modeObserveOnly || !there.complete() || !wanted.complete() || there.same(wanted) {
+		return nil
+	}
+	delete(models, key)
+	return []string{fmt.Sprintf("%s: composed for %s once the one for %s is deleted", key, wanted, there)}
 }
 
 func roleAssignment(in *input, role string, grant roleGrant) *authorizationv1beta1.RoleAssignment {

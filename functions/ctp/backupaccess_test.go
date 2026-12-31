@@ -7,12 +7,13 @@ import (
 )
 
 // The role needs two values that Azure assigns, and the provider can't look them
-// up. Without one of them there is no role, but one that is there keeps its own:
-// with another it would be another role.
+// up. Without one of them there is no role, but one that is there keeps its own.
+// For another value it goes: Azure can't change it.
 func TestBackupRoleWaitsForItsValues(t *testing.T) {
 	const accounts = resourceGroup + "/providers/Microsoft.Storage/storageAccounts/"
 	granted := obj{"principalId": "backup-principal", "scope": accounts + "myctpbackups", "roleDefinitionName": "Storage Blob Data Contributor"}
 	noPrincipal, noAccount := obj{"atProvider": obj{"clientId": "backup-client"}}, obj{}
+	newPrincipal, newAccount := obj{"atProvider": obj{"principalId": "new"}}, obj{"atProvider": obj{"id": accounts + "new"}}
 	first, there := settled().but(keyBackupRole, nil), installed(t)
 	cases := map[string]struct {
 		observed observations
@@ -23,14 +24,14 @@ func TestBackupRoleWaitsForItsValues(t *testing.T) {
 		"NoAccount":   {first.but(keyBackupStorageAccount, noAccount), nil},
 		"NotCreated":  {first.but(keyBackupIdentity, nil).but(keyBackupStorageAccount, nil), nil},
 
-		"InstalledNoPrincipal": {there.but(keyBackupIdentity, noPrincipal), granted},
-		"InstalledNoAccount":   {there.but(keyBackupStorageAccount, noAccount), granted},
-		"InstalledNeither":     {there.but(keyBackupIdentity, nil).but(keyBackupStorageAccount, nil), granted},
-		"InstalledNewPrincipal": {
-			there.but(keyBackupIdentity, obj{"atProvider": obj{"principalId": "new"}}), with(granted, obj{"principalId": "new"}),
-		},
-		"InstalledNewAccount": {
-			there.but(keyBackupStorageAccount, obj{"atProvider": obj{"id": accounts + "new"}}).but(keyBackupContainer, obj{}),
+		"InstalledNoPrincipal":   {there.but(keyBackupIdentity, noPrincipal), granted},
+		"InstalledNoAccount":     {there.but(keyBackupStorageAccount, noAccount), granted},
+		"InstalledNeither":       {there.but(keyBackupIdentity, nil).but(keyBackupStorageAccount, nil), granted},
+		"InstalledNewPrincipal":  {there.but(keyBackupIdentity, newPrincipal), nil},
+		"ThenGoneOnNewPrincipal": {there.but(keyBackupIdentity, newPrincipal).but(keyBackupRole, nil), with(granted, obj{"principalId": "new"})},
+		"InstalledNewAccount":    {there.but(keyBackupStorageAccount, newAccount).but(keyBackupContainer, obj{}), nil},
+		"ThenGoneOnNewAccount": {
+			there.but(keyBackupStorageAccount, newAccount).but(keyBackupContainer, obj{}).but(keyBackupRole, nil),
 			with(granted, obj{"scope": accounts + "new"}),
 		},
 	}

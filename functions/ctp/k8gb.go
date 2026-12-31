@@ -109,10 +109,15 @@ func (k8gb) Build(in *input) (built, error) {
 	}
 	messages := slices.Concat(
 		gate(in, models, in.k8gbGrant.complete(), "aks reports the principal id of its identity and k8gb-ip its id", keyK8gbIPRole),
+		replaceRole(in, models, keyK8gbIPRole, in.k8gbGrant),
+	)
+	// The one that is there can be ready for another identity than the cluster's.
+	_, hasRole := models[keyK8gbIPRole]
+	messages = append(messages,
 		// A Service that is there before the cluster may use the address makes AKS fail
 		// and wait for minutes before it tries again. CoreDNS crashes until k8gb sees
 		// the address of the load balancer, and the installation runs out of time.
-		gate(in, models, in.ready[keyK8gbIPRole], "k8gb-ip-role is ready", keyK8gbRelease),
+		gate(in, models, hasRole && in.ready[keyK8gbIPRole], "k8gb-ip-role is ready", keyK8gbRelease)...,
 	)
 	edges := []usageEdge{
 		clusterOutlives("usage-k8gb-aks", keyK8gbRelease,
@@ -125,8 +130,10 @@ func (k8gb) Build(in *input) (built, error) {
 		},
 	}
 
-	if _, ok := models[keyK8gbIPRole]; ok {
-		// AKS lists the addresses also when it deletes a load balancer.
+	if hasRole {
+		// AKS lists the addresses also when it deletes a load balancer. The Usage goes with
+		// a role that is replaced, or it would keep that one for as long as the release is
+		// there.
 		edges = append(edges, usageEdge{
 			Key: "usage-k8gb-ip-role-release", Of: keyK8gbIPRole, By: keyK8gbRelease,
 			Reason: "CoreDNS Public IP RoleAssignment must be released only after the k8gb Release (and its LB) is gone",
